@@ -5,6 +5,29 @@ workspaces, the browser extension, and the six shipped packages. They are one
 app released as one thing. See **Versions** in `CLAUDE.md` for why, and for the
 files `npm version` does not touch.
 
+## 0.6.5
+
+**Notifications you can count and switch off, a manga reader that stays the size you set, and manga fixes.** Settings → Notifications now lists every kind of notification the app sends, how many each sent this week, and a switch for each, and the noisiest one ("more chapters elsewhere") is down to one a day. The reader can size its pages against the whole screen or a fixed number of pixels, so they stop shrinking when the window does. Library covers are sharp on the PC. Chapters a source sends shuffled are caught, with fewer false alarms and a way to stop checking a series. Also new: Source management, a blocks view for code, and the choice of whether the PC app may notice what you are doing.
+
+- **Notifications: every kind, counted, with a switch.** Settings → Notifications → *What notifies you* lists tasks, habits, events, flight changes, the Spotify fix, new chapters, more chapters elsewhere and anything else, grouped, with how many each sent in the last seven days and a switch. A kind switched off sends nothing and clears what of it was waiting. Where a part of the app already had its own switch, this is the same switch, so the two always agree; Manga → More → Notifications shows manga's two exactly as Settings does.
+- **Manga: "more chapters elsewhere" is at most one a day**, naming the series when there is one and counting them when there are more. It was up to three at a time, every half hour, and was nearly every notification sent.
+- **Manga: new installs start with new chapters on for favorites only, and more chapters elsewhere off.** Installs that already chose keep their choice.
+- **Manga: the reader's size can follow the screen, or a fixed size.** In the reader's gear, under the size slider: **Window** (as before), **Screen** (a share of your whole monitor, so the pages stay one size however you resize the window or zoom the browser) or **Fixed** (a number of pixels). Pages never grow past what the window holds. Per device, Window by default.
+- **Manga: covers on the Library are sharp.** Each tile is sent a cover made at its own size by the PC, instead of a cover up to seven times too big that the browser shrank roughly. They are smaller to send, too.
+- **Manga: the More tab is in four sections**: Follow, Notifications, Reading and Sources, in place of one long page of eleven cards. It remembers the one you were on.
+- **Manga: chapters sent shuffled are caught.** A source began sending some chapters with their pages in a fixed shuffled order, and one picture saying "read it on our site" in place of a chapter. The reader now says so and offers another source; the Local collection refuses to keep them and fetches them elsewhere.
+- **Manga: fewer false "pages out of order" warnings**, after printed manga were flagged on a single chance match, and a **Don't check this series** button on the warning for any that remain (the gear's More has *Check it again*).
+- **Manga: Source management.** A series' ⋯ → Other sources is now where you choose what to read from first, the Local collection or the site, and a series kept whole switches to the Local collection by itself. **Find sources to install** suggests extensions likely to have a series, with the reasons.
+- **Manga: a kept chapter cut short can be replaced.** The reader's gear has *Cut short or broken? Replace it in the Local collection*; the PC looks for a fuller copy on your sources and linked servers and keeps the old one until it has one.
+- **Manga: covers are kept on the PC**, so the Library and the Local collection open with their pictures at once, without waking anything.
+- **Manga: drag with the mouse to scroll** on the Library, Browse, chapter lists and the other manga screens, as the reader already did; a press on text still selects it.
+- **Manga: Downloads → Remove all read** clears every saved chapter you have finished on this device, after saying how many and how much space.
+- **Manga: a chapter count still being checked is never shown as the answer.**
+- **Being watched is your choice.** Setup now asks everyone whether the PC app may notice which window is in front and which games run, and Settings → Notifications → *What it notices* changes it. Off, it reads only whether you are at the PC, and keeps no window or game names.
+- **Code: a blocks view.** An open `.ts`, `.tsx` or `.js` file can be shown as Scratch-style blocks, read from the code without changing a character of it.
+- **Buttons that take a moment say so**, pulsing while what they started finishes.
+- **Security: fastify 5.12.8**, for a medium advisory (a crash through a setting this app does not use), and vite 6.4.6.
+
 ## 0.6.4
 
 **Linked servers, chapters on other sources, and This week on the Dashboard.** A friend who runs their own Blue Everything can now link it with yours over Tailscale, to read and copy each other's Local collection and share chapter counts and, if you choose, ratings. Manga keeps its own catalogue of which sources carry your series and how many chapters each has, checking by itself in the background and telling you when another source is ahead. The calendar's Dashboard card is now the week ahead, with Canvas assignments on it. Also new: a Feedback screen, menu folders that can start open or folded, and security fixes from GitHub's code scanning.
