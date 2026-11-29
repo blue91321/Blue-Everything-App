@@ -13,7 +13,8 @@
  * few that genuinely are slow: a long strip from a busy CDN.
  *
  * Retried: no answer, a 5xx, and a body that is not a whole picture. Not
- * retried: a 4xx, which is Suwayomi saying the request itself is wrong.
+ * retried: a 4xx, which is Suwayomi saying the request itself is wrong, and a
+ * site's placeholder picture sent in place of the page (`page-order.ts`).
  *
  * **A slow failure is retried once, not twice.** Three tries suit a refusal,
  * which fails in under a second and often works on the next go. A timeout is
@@ -26,6 +27,7 @@
  */
 import { isWholeImage } from '../web/image-bytes.js';
 import { testPageFor } from './test-source.js';
+import { placeholderMessage, placeholderOf } from './page-order.js';
 
 export const PAGE_TIMEOUT_MS = 45_000;
 /** Pauses before the second and third attempts. */
@@ -71,6 +73,13 @@ export async function fetchPage(
         last = new PageFetchError('the page arrived damaged', null);
         continue;
       }
+      /*
+       * A site's "read it on our site" picture in place of the page
+       * (`placeholderOf`): refused at once, never kept, and not asked again,
+       * since asking again a second later gets the same picture.
+       */
+      const site = placeholderOf(body);
+      if (site) throw new PageFetchError(placeholderMessage(site), 422);
       return { body, type: response.headers.get('content-type') ?? 'image/jpeg' };
     } catch (error) {
       if (error instanceof PageFetchError) throw error;

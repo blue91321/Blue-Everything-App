@@ -119,9 +119,12 @@ monitor.on('tick', async (snapshot, stoppingPoint) => {
   inFlight = true;
 
   try {
-    const { deliver, soundEnabled, soundVolume, accentHex, tones, gameDetectionEnabled, gamesVersion } = await client.report(
-      toReport(snapshot, stoppingPoint)
-    );
+    const { deliver, soundEnabled, soundVolume, accentHex, tones, gameDetectionEnabled, noticeActivity, gamesVersion } =
+      await client.report(toReport(snapshot, stoppingPoint));
+
+    // Whether to look at the screen at all (onboarding asks). Absent from an
+    // older server, which means yes, as it always did.
+    monitor.setWatching(noticeActivity ?? true);
 
     /*
      * Detection, and the list, from the server.

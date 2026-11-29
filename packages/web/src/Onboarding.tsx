@@ -19,6 +19,12 @@
  * with whether they want any (2026-11-09): "No" switches reminders off, the
  * master switch every nudge obeys, manga's included, so a friend here for the
  * reader is never asked to allow something only to ignore it.
+ *
+ * **Then, of everyone, whether the PC app may notice what they are doing**
+ * (2026-11-28, `NoticeActivity.tsx`): the window in front and whether a game
+ * is running, which is how a reminder waits out a match. Every download runs
+ * the same agent, Just Manga's included, so a friend here for the reader is
+ * asked rather than watched by default. Done waits for both answers.
  */
 import { Suspense, useEffect, useState } from 'react';
 import { api, setToken, type AppSettings } from './api';
@@ -26,6 +32,7 @@ import { isAndroid, isInstalled, isIOS, isMobile } from './device';
 import { checkPushSupport, enablePush } from './push';
 import { featureEnabled, onboardingSteps } from './features';
 import { ClosingChoice } from './Closing';
+import { NOTICE_OFF, NOTICE_ON, NoticeActivityExplained } from './NoticeActivity';
 
 export interface OnboardingScreen {
   id: string;
@@ -329,6 +336,8 @@ function Notify({ onFinish }: { onFinish: () => void }) {
   const [on, setOn] = useState(false);
   /** Whether they want notifications at all: asked first, and nothing below shows until they say. */
   const [want, setWant] = useState<boolean | null>(null);
+  /** Whether the PC app may notice what they are doing. Asked of everyone, whichever they answered above. */
+  const [watch, setWatch] = useState<boolean | null>(null);
   const support = checkPushSupport();
   const manga = featureEnabled('manga');
   const pushHere = featureEnabled('push');
@@ -410,7 +419,7 @@ function Notify({ onFinish }: { onFinish: () => void }) {
           {message && <p className="meta">{message}</p>}
           {manga && (
             <p className="meta">
-              To be told only about some series, such as your favourites or one shelf, see Manga → More → New chapters.
+              To be told only about some series, such as your favorites or one shelf, see Manga → More → Notifications.
             </p>
           )}
 
@@ -447,7 +456,39 @@ function Notify({ onFinish }: { onFinish: () => void }) {
         </>
       )}
 
-      <button className="btn primary" disabled={want === null} onClick={onFinish} style={{ marginTop: 16 }}>
+      {want !== null && (
+        <>
+          <h3>Timing them around what you're doing</h3>
+          <NoticeActivityExplained />
+          <div className="onboarding-choices">
+            <button
+              className={`onboarding-choice${watch === true ? ' on' : ''}`}
+              disabled={!settings}
+              onClick={() => {
+                setWatch(true);
+                void update({ noticeActivity: true }, { noticeActivity: 1 });
+              }}
+            >
+              <strong>Yes, wait for a good moment</strong>
+              <span className="meta">{NOTICE_ON}</span>
+            </button>
+            <button
+              className={`onboarding-choice${watch === false ? ' on' : ''}`}
+              disabled={!settings}
+              onClick={() => {
+                setWatch(false);
+                void update({ noticeActivity: false }, { noticeActivity: 0 });
+              }}
+            >
+              <strong>No, don't look at my windows</strong>
+              <span className="meta">{NOTICE_OFF}</span>
+            </button>
+          </div>
+          {watch !== null && <p className="meta">You can change this in Settings → Notifications.</p>}
+        </>
+      )}
+
+      <button className="btn primary" disabled={want === null || watch === null} onClick={onFinish} style={{ marginTop: 16 }}>
         Done
       </button>
     </>

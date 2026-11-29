@@ -1,5 +1,17 @@
 /**
- * One series across every source you have installed.
+ * Source management: one series across every source you have installed.
+ *
+ * ### What it is read from first, and what it may fall back on (2026-11-26)
+ *
+ * The ⋯ menu's "Other sources" became this, asked for as "source management
+ * where you can decide what is the primary source and exclude some sources as
+ * backup sources". At the top, **Read from first**: the Local collection, when
+ * it keeps the series (and by itself once it keeps every chapter: see
+ * `primary.ts` on the server), or the linked site. Each row can be made the
+ * primary (it is linked, and read from first) or **excluded as a backup**
+ * (`Series.excludedSources`): never offered by "read from another source",
+ * never used to fill a chapter in the Local collection, and never switched to
+ * when the site stops answering.
  *
  * The view the old reader called "related": the same title side by side, used
  * to find a source that is further ahead, one whose pages are broken, and one
@@ -22,12 +34,18 @@
  * series' chapter count into "which source is furthest" would be exactly the
  * confident wrongness this screen exists to catch.
  *
- * ### Known counts first (2026-11-21)
+ * ### Known counts first, then every copy asked again (2026-11-21, 11-23)
  *
  * The chapter catalogue (`server/catalogue.ts`) already knows many copies and
- * their counts, so the screen opens on those at once, while the sites are asked,
- * and a copy counted in the last week is not counted again. Each says when it
- * was counted. What the search finds is merged in as it arrives.
+ * their counts, so the screen opens on those at once, while the sites are asked.
+ * Each says when it was counted. What the search finds is merged in as it
+ * arrives, and **every copy of the series is then counted again**, the known
+ * ones too, each with a turning ring while it is asked ("checking for new
+ * chapters"): somebody opening this screen is asking where the newest chapter
+ * is, and a week-old count cannot answer that. It was asked for after chapter
+ * 15 of a series had reached three other sources in the two days since the
+ * catalogue counted them. A line at the top says which sources are further
+ * than yours, or as far, as the answers come (`news`).
  *
  * ### Counts arrive late, checks only when asked
  *
@@ -38,6 +56,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { FloatingBack } from '@app/FloatingBack';
+import { useAsync } from '@app/useAsync';
 import {
   manga,
   type KnownCopy,
@@ -54,8 +73,16 @@ import { chapterText, judgeSources, languageName, orderSources, type Flag, type 
 const SAME_TITLE = 60;
 
 /** Each count is a real page load on somebody else's server. */
-const COUNTED = 16;
+const COUNTED = 24;
 const AT_ONCE = 2;
+
+/**
+ * How many of the furthest copies have their newest chapter's pages checked by
+ * themselves, once every count has answered (2026-11-26). Each check is a page
+ * list and three pictures from that site, so only the copies you would switch
+ * to, one at a time; the rest keep the button.
+ */
+const AUTO_CHECKED = 3;
 
 type Row = SourceMatch & {
   profile?: ChapterProfile;
@@ -64,6 +91,18 @@ type Row = SourceMatch & {
   /** Counted by a linked server, by its name. */
   countedBy?: string;
   counting?: boolean;
+  /** Has a count from the catalogue, and is being counted again now. */
+  updating?: boolean;
+  /** The catalogue's newest chapter before it was counted again, when the new count went further. */
+  grewFrom?: number | null;
+  /** Counted again and the site did not answer: the catalogue's count stands. */
+  updateFailed?: boolean;
+  /**
+   * A count from the catalogue shown before the search has answered, waiting
+   * to be asked again (2026-11-26). Shown as what it was, never as the answer,
+   * since the answer may be one chapter further a second later.
+   */
+  pending?: boolean;
   countFailed?: boolean;
   check?: PageCheck;
   checking?: boolean;
@@ -84,7 +123,14 @@ function fromKnown(c: KnownCopy): Row {
     lang: c.lang || null,
     url: null,
     thumbnailUrl: null,
-    ...(fresh ? { profile: { ...c.profile!, latestChapterId: null, missingSample: [] }, countedAt: c.countedAt!, ...(c.via ? { countedBy: c.via } : {}) } : {}),
+    ...(fresh
+      ? {
+          profile: { ...c.profile!, latestChapterId: null, missingSample: [] },
+          countedAt: c.countedAt!,
+          pending: true,
+          ...(c.via ? { countedBy: c.via } : {}),
+        }
+      : {}),
   };
 }
 
@@ -94,13 +140,16 @@ function merge(results: Row[], known: Row[]): Row[] {
   const out = results.map((r) => {
     const k = byId.get(r.id);
     byId.delete(r.id);
-    return k?.profile ? { ...r, profile: k.profile, countedAt: k.countedAt, ...(k.countedBy ? { countedBy: k.countedBy } : {}) } : r;
+    return k?.profile ? { ...r, profile: k.profile, countedAt: k.countedAt, pending: true, ...(k.countedBy ? { countedBy: k.countedBy } : {}) } : r;
   });
   return [...out, ...byId.values()];
 }
 
 /** A server from before scoring sends none; every result is then treated as the same title. */
 const isSameTitle = (r: Row) => r.score === undefined || r.score >= SAME_TITLE;
+
+/** Its number is still being asked of the site: shown as what it was, and not yet an answer. */
+const isProvisional = (r: Row) => r.counting === true || r.updating === true || r.pending === true;
 
 /** Counted, and has nothing — not merely still counting, and not a count that failed. */
 const isEmpty = (r: Row) => r.profile !== undefined && !r.counting && r.profile.latest === null;
@@ -118,7 +167,34 @@ const isEmpty = (r: Row) => r.profile !== undefined && !r.counting && r.profile.
  */
 const sinkEmpty = (list: Row[]) => [...list].sort((a, b) => Number(isEmpty(a)) - Number(isEmpty(b)));
 
-function toSourceRow(r: Row, reviews: readonly SourceReview[]): SourceRow {
+/**
+ * What the other copies have that yours does not, said at the top (2026-11-23):
+ * the sources further than yours, by their newest chapter. Yours is the copy
+ * you follow, as counted now, else the library's newest. Only counts that
+ * answered: a copy still being asked is left out until it is. Nothing when none
+ * is further, since the summary under it already names who is furthest.
+ */
+function sourceNews(
+  rows: readonly Row[],
+  isCurrent: (r: Row) => boolean,
+  libraryLatest: number | null
+): { text: string } | null {
+  const mine = rows.find(isCurrent);
+  const yours = mine?.profile && !isProvisional(mine) ? mine.profile.latest : libraryLatest;
+  // Only answers from the site: a number still being checked may be one short (2026-11-26).
+  const counted = rows.filter((r) => !isCurrent(r) && r.profile && !isProvisional(r) && r.profile.latest !== null);
+  if (yours === null || counted.length === 0) return null;
+  const byLatest = (list: Row[]) =>
+    [...list]
+      .sort((a, b) => b.profile!.latest! - a.profile!.latest!)
+      .map((r) => `${r.sourceName} (${chapterText(r.profile!.latest!)})`)
+      .join(', ');
+  const ahead = counted.filter((r) => r.profile!.latest! > yours);
+  return ahead.length > 0 ? { text: `Further than yours (${chapterText(yours)}): ${byLatest(ahead)}.` } : null;
+}
+
+/** `confirmedOnly`: a count still being checked is left out, as one not counted, for what the screen claims. */
+function toSourceRow(r: Row, reviews: readonly SourceReview[], confirmedOnly = false): SourceRow {
   const review = reviews.find((v) => v.key === keyOf(r));
   return {
     review: review ? { verdict: review.verdict, upTo: review.upTo } : null,
@@ -133,7 +209,7 @@ function toSourceRow(r: Row, reviews: readonly SourceReview[]): SourceRow {
     failed: r.countFailed === true,
     // A count that failed is left out rather than read as zero — "we could not
     // ask" and "it has none" are different answers, and only one rules it out.
-    counted: r.profile !== undefined && !r.counting,
+    counted: r.profile !== undefined && !r.counting && !(confirmedOnly && isProvisional(r)),
   };
 }
 
@@ -155,19 +231,49 @@ function Flags({ flags }: { flags: Flag[] | undefined }) {
   );
 }
 
+/** A small turning ring beside a word: something is being asked right now. */
+const Spinner = () => <span className="manga-spinner" aria-hidden="true" />;
+
 function Stats({ row }: { row: Row }) {
-  if (row.counting) return <span className="meta">counting…</span>;
+  if (row.counting)
+    return (
+      <span className="meta manga-looking">
+        <Spinner /> counting…
+      </span>
+    );
   if (row.countFailed) return <span className="meta">count unknown</span>;
   const p = row.profile;
   if (!p) return null;
   const when = row.countedAt !== undefined ? ` · counted ${new Date(row.countedAt).toLocaleDateString()}${row.countedBy ? ` by ${row.countedBy}'s server` : ''}` : '';
-  if (p.latest === null) return <span className="meta urgent">no chapters{when}</span>;
+  /*
+   * Still being asked: the old number is said as the old number, beside the
+   * ring, and not in bold as the answer (2026-11-26). It read "up to 103" a
+   * second before the site said 104, and that was taken as the answer.
+   */
+  if (row.updating || row.pending)
+    return (
+      <span className="meta manga-looking">
+        <Spinner /> checking for new chapters… last counted {p.latest === null ? 'with none' : `up to ${chapterText(p.latest)}`}
+        {row.countedAt !== undefined ? ` on ${new Date(row.countedAt).toLocaleDateString()}` : ''}
+        {row.countedBy ? ` by ${row.countedBy}'s server` : ''}
+      </span>
+    );
+  const asking = row.updateFailed ? ' · could not check for new chapters' : null;
+  if (p.latest === null)
+    return (
+      <span className="meta urgent">
+        no chapters{when}
+        {asking}
+      </span>
+    );
   return (
     <span className="meta">
       <span className="strong">up to {chapterText(p.latest)}</span>
+      {row.grewFrom !== undefined && row.grewFrom !== null && <span className="manga-flag good"> new: was up to {chapterText(row.grewFrom)}</span>}
       {p.first !== null && p.first > 1 ? ` · starts at ${chapterText(p.first)}` : ''}
       {p.newestUpload !== null ? ` · last upload ${new Date(p.newestUpload).toLocaleDateString()}` : ''}
       {when}
+      {asking}
     </span>
   );
 }
@@ -230,10 +336,20 @@ export function Compare({
   series,
   onClose,
   onLinked,
+  onChanged,
+  onFindSources,
 }: {
   series: SeriesSummary;
   onClose: () => void;
   onLinked: () => void;
+  /** The series changed without leaving the screen (its primary, a source left out): the library reloads. */
+  onChanged?: () => void;
+  /**
+   * Manage extensions, with the sources not installed that might have this
+   * series first (2026-11-26): from the groups on its chapters, linked servers
+   * and MangaUpdates (`likely-sources.ts`).
+   */
+  onFindSources?: () => void;
 }) {
   const [query, setQuery] = useState(series.title);
   // Watched by the Back beside the ☰, shown once this one has scrolled away.
@@ -253,6 +369,48 @@ export function Compare({
    */
   const [reviews, setReviews] = useState<SourceReview[]>(series.reviews ?? []);
   const [reviewing, setReviewing] = useState<string | null>(null);
+
+  /* ---- Source management ---- */
+  // The overview, not one series: the chapter list reads the same call and `api.ts` shares it.
+  const archive = useAsync(() => manga.archive.overview());
+  const kept = archive.data && !archive.data.onHost ? (archive.data.series.find((a) => a.seriesId === series.id) ?? null) : null;
+  const [primary, setPrimaryState] = useState<'kept' | 'source' | null>(series.primary ?? null);
+  const [excluded, setExcluded] = useState<string[]>(series.excludedSources ?? []);
+
+  // The library's copy is reloaded after a change and after a series switches by itself: followed here.
+  useEffect(() => {
+    setPrimaryState(series.primary ?? null);
+    setExcluded(series.excludedSources ?? []);
+  }, [series.primary, series.excludedSources]);
+  const fromKept = primary === 'kept' && kept !== null;
+  const fullyKept = kept !== null && kept.chapters > 0 && kept.complete === kept.chapters && kept.failed === 0 && kept.queued === 0;
+
+  /*
+   * Each choice is drawn the moment it is tapped (2026-11-26), then the
+   * server's answer replaces it; one that fails puts the old state back.
+   */
+  async function manage(run: () => Promise<SeriesSummary>) {
+    const before = { primary, excluded };
+    setProblem(null);
+    try {
+      const next = await run();
+      setPrimaryState(next.primary ?? null);
+      setExcluded(next.excludedSources ?? []);
+      onChanged?.();
+    } catch (error) {
+      setPrimaryState(before.primary);
+      setExcluded(before.excluded);
+      setProblem(error instanceof Error ? error.message : 'could not save that');
+    }
+  }
+  const choosePrimary = (choice: 'kept' | 'source') => {
+    setPrimaryState(choice);
+    void manage(() => manga.source.setPrimary(series.id, choice));
+  };
+  const setExcludedSource = (name: string, out: boolean) => {
+    setExcluded((now) => (out ? [...now.filter((n) => n !== name), name] : now.filter((n) => n !== name)));
+    void manage(() => manga.source.exclude(series.id, name, out));
+  };
 
   async function review(row: Row, upTo: number, verdict: 'real' | 'fake' | null) {
     setReviewing(keyOf(row));
@@ -276,8 +434,18 @@ export function Compare({
      * them, a long title's search spent 14 of 16 counts on series that shared
      * a word with it. The rest are counted when "Other titles" is opened.
      */
-    const order = found.filter((r) => !r.profile && !r.counting && !r.countFailed).slice(0, COUNTED);
-    for (const r of order) patch(keyOf(r), { counting: true });
+    /*
+     * A count the catalogue already had is asked again too (`updating`): its
+     * number stays on screen meanwhile, with a ring, and is replaced when the
+     * site answers. Those first, being copies known to be this series.
+     */
+    const known = found.filter((r) => r.profile && r.countedAt !== undefined && !r.updating);
+    const unknown = found.filter((r) => !r.profile && !r.counting && !r.countFailed);
+    const order = [...known, ...unknown].slice(0, COUNTED);
+    for (const r of order) patch(keyOf(r), r.profile ? { updating: true, updateFailed: false, pending: false } : { counting: true });
+    // A known count past the limit is not asked now: it stands, said with its date.
+    const asking = new Set(order.map(keyOf));
+    for (const r of found) if (r.pending && !asking.has(keyOf(r))) patch(keyOf(r), { pending: false });
 
     let next = 0;
     const worker = async () => {
@@ -301,9 +469,19 @@ export function Compare({
             missingSample: [],
             newestUpload: null,
           };
-          patch(keyOf(r), { profile, counting: false });
+          const before = r.profile?.latest ?? null;
+          patch(keyOf(r), {
+            profile,
+            counting: false,
+            updating: false,
+            pending: false,
+            countedAt: undefined,
+            countedBy: undefined,
+            grewFrom: r.profile && profile.latest !== null && (before === null || profile.latest > before) ? before : undefined,
+          });
         } catch {
-          patch(keyOf(r), { countFailed: true, counting: false });
+          // A count the catalogue had stands; one that never was is unknown.
+          patch(keyOf(r), r.profile ? { updating: false, updateFailed: true } : { countFailed: true, counting: false });
         }
       }
     };
@@ -328,6 +506,8 @@ export function Compare({
       void count(found.filter(isSameTitle));
     } catch (error) {
       setProblem(error instanceof Error ? error.message : 'the search failed');
+      // Nothing will ask the known counts again now: they stand, with their dates.
+      setRows((current) => current?.map((r) => (r.pending ? { ...r, pending: false } : r)) ?? null);
     } finally {
       setSearching(false);
     }
@@ -377,7 +557,7 @@ export function Compare({
     setLinking(keyOf(row));
     setProblem(null);
     try {
-      await manga.source.link(series.id, row);
+      await manga.source.link(series.id, row, true);
       onLinked();
     } catch (error) {
       setProblem(error instanceof Error ? error.message : 'could not switch to that source');
@@ -394,19 +574,61 @@ export function Compare({
   };
   const sameRows = (rows ?? []).filter(isSameTitle);
   const other = sinkEmpty((rows ?? []).filter((r) => !isSameTitle(r)));
-  const verdict = judgeSources(sameRows.map((r) => toSourceRow(r, reviews)));
+  /*
+   * Two verdicts. What the screen *says* (the summary and each row's flags) is
+   * from answers only, so nothing is claimed about a count still being checked;
+   * the order uses the old numbers too, so rows do not jump about while they
+   * are asked.
+   */
+  const verdict = judgeSources(sameRows.map((r) => toSourceRow(r, reviews, true)));
+  const orderVerdict = judgeSources(sameRows.map((r) => toSourceRow(r, reviews)));
   // Furthest first — see `orderSources`, which is also what keeps MangaDex off
   // the top unless it is genuinely ahead.
   const byKey = new Map(sameRows.map((r) => [keyOf(r), r]));
-  const same = orderSources(sameRows.map((r) => toSourceRow(r, reviews)), verdict).map((s) => byKey.get(s.key)!);
+  const same = orderSources(sameRows.map((r) => toSourceRow(r, reviews)), orderVerdict).map((s) => byKey.get(s.key)!);
   const isCurrent = (r: Row) => series.source?.mangaId === r.id && series.source?.sourceName === r.sourceName;
+  const asked = sameRows.filter(isProvisional).length;
+  const news = sourceNews(sameRows, isCurrent, series.latestNumber ?? null);
+
+  /*
+   * The furthest copies' pages, checked once the counts are in, rather than a
+   * button pressed on each: "is it real?" is the next question about a source
+   * that is furthest along, and asking it then costs a page list and three
+   * pictures per copy. Not while counts are still arriving (the furthest may
+   * change), not on a copy left out as a backup or with nothing, and each copy
+   * once per visit, whatever it answered.
+   */
+  const autoChecked = useRef(new Set<string>());
+  const autoChecking = useRef(false);
+  useEffect(() => {
+    if (searching || asked > 0 || autoChecking.current) return;
+    const due = same
+      .filter((r) => r.profile?.latest != null && r.profile.latestChapterId && !r.check && !r.checking)
+      .filter((r) => !excluded.includes(r.sourceName) && !autoChecked.current.has(keyOf(r)))
+      .slice(0, Math.max(0, AUTO_CHECKED - autoChecked.current.size));
+    if (due.length === 0) return;
+    autoChecking.current = true;
+    void (async () => {
+      for (const r of due) {
+        autoChecked.current.add(keyOf(r));
+        await checkPages(r);
+      }
+      autoChecking.current = false;
+    })();
+    // Run as the counts settle; `same` is rebuilt every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searching, asked, rows]);
 
   const renderRow = (r: Row, flags: Flag[] | undefined) => (
-    <div key={keyOf(r)} className={`manga-compare-row${isCurrent(r) ? ' current' : ''}`}>
+    <div
+      key={keyOf(r)}
+      className={`manga-compare-row${isCurrent(r) ? ' current' : ''}${excluded.includes(r.sourceName) ? ' excluded' : ''}`}
+    >
       <div className="manga-row-text">
         <span className="title truncate">
           {r.title}
-          {isCurrent(r) && <span className="manga-flag good"> · reading now</span>}
+          {isCurrent(r) && <span className="manga-flag good">{fromKept ? ' · linked: new chapters come from here' : ' · primary'}</span>}
+          {!isCurrent(r) && excluded.includes(r.sourceName) && <span className="manga-flag bad"> · excluded as a backup</span>}
         </span>
         <span className="meta">{r.sourceName}</span>
         <Stats row={r} />
@@ -429,9 +651,24 @@ export function Compare({
           <button
             className="btn"
             disabled={linking !== null || r.profile?.latest === null}
+            title="Link the series to this copy and read from it first"
             onClick={() => void use(r)}
           >
-            {linking === keyOf(r) ? 'Switching…' : series.source ? 'Switch to this' : 'Read from this'}
+            {linking === keyOf(r) ? 'Switching…' : 'Make primary'}
+          </button>
+        )}
+        {!isCurrent(r) && series.source && r.sourceName !== series.source.sourceName && (
+          <button
+            className="btn subtle manga-exclude"
+            aria-pressed={excluded.includes(r.sourceName)}
+            title={
+              excluded.includes(r.sourceName)
+                ? 'Excluded: tap to let a chapter be read or kept from here again when the primary cannot give it'
+                : 'Never read or keep a chapter of this series from here, and never switch to it by itself'
+            }
+            onClick={() => setExcludedSource(r.sourceName, !excluded.includes(r.sourceName))}
+          >
+            Exclude as a backup
           </button>
         )}
       </div>
@@ -445,8 +682,63 @@ export function Compare({
           ‹ Back
         </button>
         <FloatingBack target={backRef} onBack={onClose} />
-        <span className="meta">{series.title} across your sources</span>
+        <span className="meta">Source management · {series.title}</span>
       </div>
+
+      {series.source && (
+        <>
+          <h3>Read from first</h3>
+          <div className="manga-primary" role="radiogroup" aria-label="Read from first">
+            {kept && (
+              <button
+                role="radio"
+                aria-checked={fromKept}
+                className={fromKept ? 'btn primary' : 'btn subtle'}
+                onClick={() => !fromKept && choosePrimary('kept')}
+              >
+                <span>Local collection</span>
+                <span className="meta">
+                  {kept.complete} of {kept.chapters} chapters kept on this PC
+                </span>
+              </button>
+            )}
+            <button
+              role="radio"
+              aria-checked={!fromKept}
+              className={!fromKept ? 'btn primary' : 'btn subtle'}
+              onClick={() => fromKept && choosePrimary('source')}
+            >
+              <span>{series.source.sourceName}</span>
+              <span className="meta">read from the site</span>
+            </button>
+          </div>
+          <p className="meta">
+            {archive.loading
+              ? ''
+              : !kept
+              ? 'Keep every chapter in the Local collection (from the chapter list\'s ⋯) and it can be read from this PC first, with no site asked. Once every chapter is kept it switches by itself.'
+              : fromKept
+                ? `New chapters are still found on ${series.source.sourceName}, and read from there until they are kept.`
+                : primary === 'source'
+                  ? `Chosen by you, so it stays on ${series.source.sourceName} when every chapter is kept.`
+                  : fullyKept
+                    ? 'Every chapter is kept: it switches to the Local collection at the next check, or choose it now.'
+                    : `Switches to the Local collection by itself once every chapter is kept (${kept.complete} of ${kept.chapters} so far).`}{' '}
+            A chapter it cannot give is looked for on your other sources, except those excluded as backups below.
+          </p>
+          {excluded.length > 0 && (
+            <p className="meta">
+              Excluded as backups:{' '}
+              {excluded.map((name) => (
+                <button key={name} className="btn subtle" title="Use as a backup again" onClick={() => setExcludedSource(name, false)}>
+                  {name} ✕
+                </button>
+              ))}
+            </p>
+          )}
+          <h3>Every source with it</h3>
+        </>
+      )}
 
       <form
         className="row"
@@ -535,7 +827,34 @@ export function Compare({
       {searching && !rows && <p className="empty">Asking every installed source…</p>}
       {searching && rows && <p className="meta">Showing what is already known while every installed source is asked…</p>}
 
-      {verdict.summary && <p className="manga-compare-summary">{verdict.summary}</p>}
+      {asked > 0 && (
+        <p className="meta manga-compare-checking manga-looking">
+          <Spinner /> Still checking {asked} source{asked === 1 ? '' : 's'} for new chapters. Their numbers may go up, so
+          wait for this to finish before deciding.
+        </p>
+      )}
+      {news && (
+        <p className="manga-compare-news">
+          {asked > 0 ? 'So far: ' : ''}
+          {news.text}
+        </p>
+      )}
+
+      {verdict.summary && (
+        <p className={`manga-compare-summary${asked > 0 ? ' provisional' : ''}`}>
+          {asked > 0 ? 'So far: ' : ''}
+          {verdict.summary}
+        </p>
+      )}
+
+      {onFindSources && (
+        <p className="meta">
+          Not on these, or not far enough?{' '}
+          <button className="btn subtle" onClick={onFindSources}>
+            Find sources to install
+          </button>
+        </p>
+      )}
 
       {rows && same.length === 0 && (
         <p className="empty">
@@ -557,8 +876,8 @@ export function Compare({
 
       {rows && rows.length > 0 && (
         <p className="meta">
-          Counts come from each site, so they fill in as they arrive. "Check pages" loads a sample of a source's
-          newest chapter to see whether it is real.
+          Counts come from each site, so they fill in as they arrive. Once they are in, the {AUTO_CHECKED} furthest
+          have their newest chapter's pages checked to see whether it is real; "Check pages" does the same for any other.
         </p>
       )}
     </div>

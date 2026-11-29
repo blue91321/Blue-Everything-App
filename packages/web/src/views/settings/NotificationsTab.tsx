@@ -1,8 +1,10 @@
 /**
- * Settings → Notifications: phone push, quiet hours and the sounds.
+ * Settings → Notifications: what notifies you and how often, quiet hours, what
+ * the PC app notices, phone push.
  */
 import { useEffect, useState } from 'react';
 import { api, type Session } from '../../api';
+import { NotifyKinds, useNotifyKinds } from '../../NotifyKinds';
 import { useAsync } from '../../useAsync';
 import { Toggle } from '../../controls';
 import {
@@ -14,6 +16,7 @@ import {
   type PushDiagnostics,
 } from '../../push';
 import { QuietHours } from './QuietHours';
+import { NOTICE_OFF, NOTICE_ON, NoticeActivityExplained } from '../../NoticeActivity';
 
 export function NotificationsTab({ session }: { session: Session }) {
   // An older server sends no feature list; absent means everything, not nothing.
@@ -21,11 +24,85 @@ export function NotificationsTab({ session }: { session: Session }) {
 
   return (
     <>
+      <WhatNotifies />
       <QuietHours />
+      <NoticeActivity />
       {/* Configures a feature. With push off this would be a subscribe button
           with no key behind it. */}
       {has('push') && <PhoneNudges />}
     </>
+  );
+}
+
+/**
+ * Every kind of notification, how many it raised this week, and its switch
+ * (`server/src/nudge-kinds.ts`). Asked for on 2026-11-28 as "I have no idea
+ * how many there are and how to turn them off". A package's kind that has a
+ * switch of its own elsewhere is that same switch here, not a second one.
+ */
+function WhatNotifies() {
+  const list = useNotifyKinds();
+  // A server older than the list answers 404: nothing to offer, rather than switches that go nowhere.
+  if (!list.data) return null;
+  const kinds = list.data.kinds;
+  const raised = kinds.reduce((n, k) => n + k.raised, 0);
+  const shown = kinds.reduce((n, k) => n + k.shown, 0);
+  const waiting = kinds.reduce((n, k) => n + k.waiting, 0);
+
+  return (
+    <section id="what-notifies">
+      <h2>What notifies you</h2>
+      <p className="meta notify-summary">
+        {raised === 0 ? 'Nothing in the last 7 days.' : `${raised} in the last 7 days, ${shown} reached you`}
+        {waiting ? ` · ${waiting} waiting for a good moment` : ''}
+      </p>
+      <NotifyKinds />
+      <p className="meta notify-foot">
+        Off, a kind sends nothing and what of it is waiting is cleared. A blueprint's Notification box is not listed: it
+        shows when you run the blueprint.
+      </p>
+    </section>
+  );
+}
+
+/** Whether the PC app may notice what you are doing, as onboarding asked. */
+function NoticeActivity() {
+  const settings = useAsync(() => api.settings.get(), [], ['settings']);
+  const [busy, setBusy] = useState(false);
+  const current = settings.data;
+  // Absent on a server older than the column: a switch it would drop is worse than none.
+  if (!current || current.noticeActivity === undefined) return null;
+  const on = Boolean(current.noticeActivity);
+
+  return (
+    <section>
+      <h2>What it notices</h2>
+      <div className="card">
+        <div className="row between">
+          <div className="grow">
+            <div className="title">Notice what I'm doing on the PC</div>
+            <div className="meta">{on ? NOTICE_ON : NOTICE_OFF}</div>
+          </div>
+          <Toggle
+            on={on}
+            disabled={busy}
+            label="Notice what I'm doing on the PC"
+            onChange={async (next) => {
+              setBusy(true);
+              try {
+                await api.settings.update({ noticeActivity: next });
+                settings.reload();
+              } finally {
+                setBusy(false);
+              }
+            }}
+          />
+        </div>
+        <div className="meta" style={{ marginTop: 8 }}>
+          <NoticeActivityExplained />
+        </div>
+      </div>
+    </section>
   );
 }
 

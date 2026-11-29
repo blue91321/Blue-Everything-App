@@ -241,6 +241,8 @@ export interface AppSettings {
    */
   drawerDocked?: number;
   gameDetectionEnabled?: number;
+  /** 0 or 1. Off: the agent does not look at windows or games, only whether you are at the PC. */
+  noticeActivity?: number;
   interruptDuringGames?: number;
   overlayPlacement?: string;
   overlayScreen?: string | null;

@@ -20,6 +20,7 @@
  * stated as one rather than half-built. The phone reaches the same editors
  * through the tab and the `edit` button, which is why nothing is *only* here.
  */
+import { pressedOn } from './press-feedback';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 export interface MenuItem {
@@ -51,6 +52,7 @@ export function useContextMenu(items: () => MenuItem[]): {
 } {
   const [at, setAt] = useState<At | null>(null);
   const [open, setOpen] = useState<MenuItem[]>([]);
+  const opener = useRef<HTMLElement | null>(null);
 
   const onContextMenu = useCallback(
     (event: React.MouseEvent) => {
@@ -63,6 +65,7 @@ export function useContextMenu(items: () => MenuItem[]): {
       event.preventDefault();
       // Or a nested row would open its parent's menu as well as its own.
       event.stopPropagation();
+      opener.current = event.currentTarget as HTMLElement;
       setOpen(list);
       setAt({ x: event.clientX, y: event.clientY });
     },
@@ -73,7 +76,7 @@ export function useContextMenu(items: () => MenuItem[]): {
 
   return {
     onContextMenu,
-    menu: at ? <Menu at={at} items={open} onClose={close} /> : null,
+    menu: at ? <Menu at={at} items={open} onClose={close} opener={opener.current} /> : null,
   };
 }
 
@@ -92,6 +95,7 @@ export function useButtonMenu(items: () => MenuItem[]): {
 } {
   const [at, setAt] = useState<At | null>(null);
   const [shown, setShown] = useState<MenuItem[]>([]);
+  const opener = useRef<HTMLElement | null>(null);
 
   const open = useCallback(
     (event: React.MouseEvent) => {
@@ -100,6 +104,7 @@ export function useButtonMenu(items: () => MenuItem[]): {
       // The window-level `pointerdown` inside `Menu` would otherwise see this
       // same press and close the menu in the frame it opened.
       event.stopPropagation();
+      opener.current = event.currentTarget as HTMLElement;
       const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
       setShown(list);
       setAt({ x: rect.left, y: rect.bottom + 4 });
@@ -111,11 +116,16 @@ export function useButtonMenu(items: () => MenuItem[]): {
 
   return {
     open,
-    menu: at ? <Menu at={at} items={shown} onClose={close} /> : null,
+    menu: at ? <Menu at={at} items={shown} onClose={close} opener={opener.current} /> : null,
   };
 }
 
-function Menu({ at, items, onClose }: { at: At; items: MenuItem[]; onClose: () => void }) {
+/**
+ * `opener` is what opened the menu (the ⋯ button, or the row right-clicked): a
+ * request an item starts makes *it* pulse until answered (`press-feedback.ts`),
+ * since the menu, and the item pressed, are gone the moment it is chosen.
+ */
+function Menu({ at, items, onClose, opener }: { at: At; items: MenuItem[]; onClose: () => void; opener?: HTMLElement | null }) {
   const box = useRef<HTMLDivElement>(null);
   const [placed, setPlaced] = useState(at);
 
@@ -185,6 +195,7 @@ function Menu({ at, items, onClose }: { at: At; items: MenuItem[]; onClose: () =
           className={item.danger ? 'danger' : undefined}
           disabled={item.disabled}
           onClick={() => {
+            if (opener?.isConnected) pressedOn(opener);
             onClose();
             item.onSelect();
           }}

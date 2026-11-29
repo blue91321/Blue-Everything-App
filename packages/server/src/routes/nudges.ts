@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { createNudgeSchema, snoozeNudgeSchema } from '@everything/shared';
 import { db } from '../db/client.js';
 import { nudges } from '../db/schema.js';
+import { raiseNudge } from '../nudge-kinds.js';
 
 export async function nudgeRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/nudges', async (request) => {
@@ -26,7 +27,9 @@ export async function nudgeRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/api/nudges', async (request, reply) => {
     const body = createNudgeSchema.parse(request.body);
-    const [created] = await db.insert(nudges).values(body).returning();
+    const id = await raiseNudge('other', body);
+    if (!id) return reply.code(409).send({ error: '"Anything else" is switched off in Settings → Notifications' });
+    const [created] = await db.select().from(nudges).where(eq(nudges.id, id));
     return reply.code(201).send(created);
   });
 

@@ -20,7 +20,7 @@
  * a restart, or the PC waking from sleep, raises nothing twice.
  */
 import { and, inArray } from 'drizzle-orm';
-import { db, nudges, getSettings, changes } from '@everything/server/module-api';
+import { db, nudges, getSettings, changes, raiseNudge } from '@everything/server/module-api';
 import { resolvePush } from '@everything/shared';
 import { occurrencesIn, remindAt, type Occurrence } from './occurrences.js';
 import { read, write, type Store } from './store.js';
@@ -104,6 +104,9 @@ export function onWake(refresh: (now: number) => Promise<void>): void {
   refreshLinks = refresh;
 }
 
+/** The kind of these nudges on Settings → Notifications; `store.reminders.enabled` is its switch. */
+export const CALENDAR_KIND = 'calendar';
+
 /** Raise what is due. Inserts are awaited, so the store is read again before what was raised is written down. */
 async function raiseDue(now: number): Promise<number | null> {
   let store: Store;
@@ -117,11 +120,8 @@ async function raiseDue(now: number): Promise<number | null> {
     const pushDefault = Boolean((await getSettings()).pushDefault);
     const made: [string, { at: number; nudge: string | null }][] = [];
     for (const d of due) {
-      const [row] = await db
-        .insert(nudges)
-        .values({ ...nudgeFor(d, now), pushToPhone: resolvePush(null, pushDefault) ? 1 : 0 })
-        .returning({ id: nudges.id });
-      made.push([d.key, { at: d.at, nudge: row?.id ?? null }]);
+      const id = await raiseNudge(CALENDAR_KIND, { ...nudgeFor(d, now), pushToPhone: resolvePush(null, pushDefault) ? 1 : 0 });
+      made.push([d.key, { at: d.at, nudge: id }]);
     }
     const fresh = read();
     for (const [key, value] of made) fresh.raised[key] = value;

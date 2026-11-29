@@ -109,6 +109,11 @@ export interface AttentionResponse {
    * must then behave exactly as it did — detecting, with the shipped list.
    */
   gameDetectionEnabled?: boolean;
+  /**
+   * Whether to look at the screen at all: the window in front and the process
+   * list. Absent from an older server, which means yes, as it always did.
+   */
+  noticeActivity?: boolean;
   gamesVersion?: string;
   /**
    * Which tone each moment gets, by name. Empty or absent means the default.

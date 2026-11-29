@@ -94,6 +94,38 @@ button {
 }
 
 /*
+ * Waiting on the request it started (`press-feedback.ts`): it pulses, from a
+ * quarter of a second, so one answered at once never flickers. Any button, not
+ * only `.btn`: the favourite chip and a shelf are buttons with styles of their
+ * own.
+ */
+button[aria-busy='true'],
+[role='button'][aria-busy='true'],
+[role='menuitem'][aria-busy='true'],
+a.btn[aria-busy='true'],
+select[aria-busy='true'] {
+  cursor: progress;
+  animation: press-busy 1.1s ease-in-out 250ms infinite;
+}
+
+@keyframes press-busy {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button[aria-busy='true'],
+  [role='button'][aria-busy='true'],
+  [role='menuitem'][aria-busy='true'],
+  a.btn[aria-busy='true'],
+  select[aria-busy='true'] {
+    animation: none;
+    opacity: 0.6;
+  }
+}
+
+/*
  * A link wearing a button.
  *
  * `.btn` was written for `<button>`, which brings the font rules and a box of

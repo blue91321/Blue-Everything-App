@@ -27,6 +27,33 @@ export interface ReaderPrefs {
    * height is a small page.
    */
   pagesZoom: number;
+  /**
+   * What the size is measured against (2026-11-28, asked for as "I'm tired of
+   * resizing the window or changing the zoom to be able to read"):
+   *
+   * - `window`, as it always was: `width` and `pagesZoom` are shares of the
+   *   window, so making the window smaller makes the pages smaller.
+   * - `screen`: the same shares, of the whole screen (`screen.availWidth` and
+   *   `availHeight`), so the pages stay one size however big the window is,
+   *   until the window is too small to hold them. Measured in CSS pixels, so
+   *   the browser's own zoom does not change it either.
+   * - `fixed`: a number of pixels, `widthPx` for the strip and `pagesPx` for a
+   *   page's height, again never more than the window holds.
+   *
+   * `window` by default, because a phone's `screen` does not turn with it on
+   * iOS, so a strip sized by it would be portrait-wide in landscape.
+   */
+  sizeBy: SizeBy;
+  /**
+   * In `screen`, the strip's width as a share of the screen's, 10–100. Its own
+   * number, apart from `width`: on a 3440px ultrawide a comfortable column is
+   * about a quarter of the screen, below the 40% the window's share stops at.
+   */
+  screenWidth: number;
+  /** In `fixed`, the strip's width in scroll mode, in CSS pixels. */
+  widthPx: number;
+  /** In `fixed`, a page's height in pages mode, in CSS pixels. */
+  pagesPx: number;
   /** How long the controls stay up when a chapter opens; null for until you tap. */
   hideOnOpenMs: number | null;
   /** How long they stay up after a tap brings them back; null for until you tap again. */
@@ -79,11 +106,16 @@ export interface ReaderPrefs {
 }
 
 export type ReaderMode = 'scroll' | 'pages';
+export type SizeBy = 'window' | 'screen' | 'fixed';
 
 export const DEFAULT_PREFS: ReaderPrefs = {
   brightness: 1,
   width: 100,
   pagesZoom: 100,
+  sizeBy: 'window',
+  screenWidth: 30,
+  widthPx: 900,
+  pagesPx: 1000,
   hideOnOpenMs: 3500,
   hideAfterTapMs: 3500,
   scrollbar: true,
@@ -97,6 +129,28 @@ export const DEFAULT_PREFS: ReaderPrefs = {
 
 export const BRIGHTNESS_MIN = 0.2;
 export const WIDTH_MIN = 40;
+export const SCREEN_WIDTH_MIN = 10;
+/** The fixed sizes' sliders, in CSS pixels. */
+export const WIDTH_PX = { min: 320, max: 2400, step: 20 };
+export const PAGES_PX = { min: 300, max: 2000, step: 20 };
+
+/**
+ * The strip's CSS for a size (`--page-width`, `--pages-zoom`, and `--fit` when
+ * it is not the window's). `screen` is the screen's size in CSS pixels. Never
+ * wider or taller than the window: `min()` against it, so a page is never cut.
+ */
+export function sizeStyle(p: ReaderPrefs, screen: { w: number; h: number }): Record<string, string | number> {
+  const style: Record<string, string | number> = { '--pages-zoom': p.pagesZoom / 100 };
+  if (p.sizeBy === 'window') {
+    style['--page-width'] = `${p.width}%`;
+    return style;
+  }
+  const width = p.sizeBy === 'fixed' ? p.widthPx : Math.round((screen.w * p.screenWidth) / 100);
+  style['--page-width'] = `min(100%, ${width}px)`;
+  const page = p.sizeBy === 'fixed' ? `${p.pagesPx}px` : `calc((${screen.h}px - 2 * var(--peek)) * ${p.pagesZoom / 100})`;
+  style['--fit'] = `min(calc(100dvh - 2 * var(--peek)), ${page})`;
+  return style;
+}
 
 /**
  * Named lengths rather than a slider — the refresh interval's call: these are a
@@ -126,6 +180,10 @@ function load(): ReaderPrefs {
       brightness: inRange(raw.brightness, BRIGHTNESS_MIN, 1, DEFAULT_PREFS.brightness),
       width: inRange(raw.width, WIDTH_MIN, 100, DEFAULT_PREFS.width),
       pagesZoom: inRange(raw.pagesZoom, WIDTH_MIN, 100, DEFAULT_PREFS.pagesZoom),
+      sizeBy: raw.sizeBy === 'screen' || raw.sizeBy === 'fixed' ? raw.sizeBy : 'window',
+      screenWidth: inRange(raw.screenWidth, SCREEN_WIDTH_MIN, 100, DEFAULT_PREFS.screenWidth),
+      widthPx: inRange(raw.widthPx, WIDTH_PX.min, WIDTH_PX.max, DEFAULT_PREFS.widthPx),
+      pagesPx: inRange(raw.pagesPx, PAGES_PX.min, PAGES_PX.max, DEFAULT_PREFS.pagesPx),
       hideOnOpenMs: 'hideOnOpenMs' in raw ? aChoice(raw.hideOnOpenMs, DEFAULT_PREFS.hideOnOpenMs) : DEFAULT_PREFS.hideOnOpenMs,
       hideAfterTapMs:
         'hideAfterTapMs' in raw ? aChoice(raw.hideAfterTapMs, DEFAULT_PREFS.hideAfterTapMs) : DEFAULT_PREFS.hideAfterTapMs,

@@ -183,21 +183,46 @@ export async function analysePage(url: string): Promise<PageInfo | null> {
  * The reading of each page that has arrived, in page order, up to `upTo`
  * pages (the first few are enough to tell what a chapter is; pages mode wants
  * them all). Null where a page has not been read yet.
+ *
+ * **Not while the page is being moved** (`busy`, 2026-11-24). Reading a page
+ * decodes it, reads its pixels and redraws the reader, on the main thread,
+ * whenever a page happens to arrive: on an iPhone that was a hitch at random
+ * moments of a scroll, reported as hitches "not very reproducible". So nothing
+ * is started, and no reading is handed over, while `busy()` says a finger, a
+ * drag or a slide is moving the page; it is asked again every 150ms.
  */
-export function usePageInfo(urls: (string | null)[], upTo: number): (PageInfo | null)[] {
+export function usePageInfo(urls: (string | null)[], upTo: number, busy: () => boolean = () => false): (PageInfo | null)[] {
   const done = useRef(new Map<string, PageInfo | null>());
   const working = useRef(false);
   const [read, redraw] = useState(0);
   const alive = useRef(true);
+  const waiting = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
   useEffect(
     () => () => {
       alive.current = false;
+      if (waiting.current) clearTimeout(waiting.current);
     },
     []
   );
+  /** Asks again once the page is at rest, by drawing again then. */
+  const later = () => {
+    if (waiting.current) return;
+    waiting.current = setTimeout(() => {
+      waiting.current = null;
+      if (!alive.current) return;
+      if (busyRef.current()) later();
+      else redraw((n) => n + 1);
+    }, 150);
+  };
 
   useEffect(() => {
     if (working.current) return;
+    if (busyRef.current()) {
+      later();
+      return;
+    }
     const limit = Math.min(upTo, urls.length);
     let pick = -1;
     /*
@@ -223,7 +248,9 @@ export function usePageInfo(urls: (string | null)[], upTo: number): (PageInfo | 
       done.current.set(url, info);
       // Old chapters' readings go, so this stays a chapter or two of numbers.
       if (done.current.size > 600) done.current.delete(done.current.keys().next().value!);
-      redraw((n) => n + 1);
+      // Handed over (which redraws the reader) once the page is at rest.
+      if (busyRef.current()) later();
+      else redraw((n) => n + 1);
     });
   });
 

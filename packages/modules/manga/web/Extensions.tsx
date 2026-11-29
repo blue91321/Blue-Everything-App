@@ -37,11 +37,20 @@
  * each one with an update has its own button, **Update all** takes every one,
  * and a switch decides whether they update themselves once a day while
  * Suwayomi is running (on by default, as it always was).
+ *
+ * ### The sources that might have a series (2026-11-26)
+ *
+ * Opened from the comparison's **Find sources to install**, the screen leads
+ * with the extensions not installed that the evidence points at
+ * (`likely-sources.ts`): the scanlation groups on the series' chapters, linked
+ * servers' catalogues and Local collections, and MangaUpdates' groups, each
+ * reason said under it. Going back returns to the comparison, which asks every
+ * source again, the one just installed among them.
  */
 import { useEffect, useRef, useState } from 'react';
 import { FloatingBack } from '@app/FloatingBack';
 import { useAsync } from '@app/useAsync';
-import { manga, type ExtensionUsage, type SourceExtension } from './manga-api';
+import { manga, type ExtensionUsage, type LikelySources, type SourceExtension } from './manga-api';
 
 const PAGE = 40;
 
@@ -67,13 +76,17 @@ function browseTarget(usage: ExtensionUsage | undefined, languages: readonly str
 export function Extensions({
   onClose,
   onBrowse,
+  suggestFor,
 }: {
   local?: boolean;
   onClose: () => void;
   /** Open Browse on this source id. */
   onBrowse: (sourceId: string) => void;
+  /** A series to put the sources that might have it first for: from the comparison. */
+  suggestFor?: { id: string; title: string };
 }) {
   const state = useAsync(() => manga.extensions.list());
+  const likely = useAsync<LikelySources | null>(() => (suggestFor ? manga.extensions.likely(suggestFor.id) : Promise.resolve(null)), [suggestFor?.id]);
   const [query, setQuery] = useState('');
   // Watched by the Back beside the ☰, shown once this one has scrolled away.
   const backRef = useRef<HTMLButtonElement>(null);
@@ -204,7 +217,7 @@ export function Extensions({
     );
   };
 
-  const row = (e: SourceExtension) => {
+  const row = (e: SourceExtension, why: readonly string[] = []) => {
     const u = use(e);
     return (
       <div className="manga-ext-row" key={e.pkg}>
@@ -217,6 +230,11 @@ export function Extensions({
             {e.lang} · v{e.version}
             {e.hasUpdate && ' · update available'}
           </span>
+          {why.map((w) => (
+            <span className="meta" key={w}>
+              {w}
+            </span>
+          ))}
           {!e.installed && !onHost && (askedBy[e.pkg]?.length ?? 0) > 0 && (
             <span className="meta">Asked for by {askedBy[e.pkg]!.join(', ')}</span>
           )}
@@ -278,10 +296,35 @@ export function Extensions({
 
       {data && data.repos.length > 0 && (
         <>
+          {suggestFor && (
+            <>
+              <h3>Might have {suggestFor.title}</h3>
+              {likely.loading && <p className="empty">Looking at its chapters, linked servers and MangaUpdates…</p>}
+              {likely.error && <p className="banner">Could not look: {likely.error.message}</p>}
+              {likely.data &&
+                (() => {
+                  const byPkg = new Map(all.map((e) => [e.pkg, e]));
+                  const found = likely.data.suggestions.filter((x) => byPkg.has(x.pkg));
+                  return (
+                    <>
+                      {found.length === 0 && <p className="empty">Nothing points at a source you have not installed.</p>}
+                      {found.map((x) => row(byPkg.get(x.pkg)!, x.why))}
+                      {likely.data.installed.length > 0 && (
+                        <p className="meta">Installed already, so the comparison asked them: {likely.data.installed.join(', ')}.</p>
+                      )}
+                      {likely.data.unmatched.length > 0 && (
+                        <p className="meta">Also named, with no extension of that name: {likely.data.unmatched.join(', ')}.</p>
+                      )}
+                      <p className="meta">Install one, then go back: the comparison asks every source again.</p>
+                    </>
+                  );
+                })()}
+            </>
+          )}
           {waiting.length > 0 && (
             <>
               <h3>{onHost ? 'You asked for' : Object.keys(askedBy).length > 0 ? 'Asked for' : 'Flagged to install'}</h3>
-              {waiting.map(row)}
+              {waiting.map((e) => row(e))}
             </>
           )}
 
@@ -326,7 +369,7 @@ export function Extensions({
             </label>
           )}
           {installed.length === 0 && <p className="empty">None yet. Find one below to add.</p>}
-          {installed.map(row)}
+          {installed.map((e) => row(e))}
 
           <h3>{onHost ? 'Ask for one' : 'Add one'}</h3>
           <div className="row">
@@ -346,7 +389,7 @@ export function Extensions({
               : `${available.length} in ${languages.length > 0 ? languages.join(', ') : 'your languages'} and multi-language, of ${all.length}. Search to look in every language.`}
           </p>
           {searching && available.length === 0 && <p className="empty">Nothing matched.</p>}
-          {available.slice(0, shown).map(row)}
+          {available.slice(0, shown).map((e) => row(e))}
           {available.length > shown && (
             <button className="btn subtle" onClick={() => setShown((n) => n + PAGE)}>
               Show {Math.min(PAGE, available.length - shown)} more

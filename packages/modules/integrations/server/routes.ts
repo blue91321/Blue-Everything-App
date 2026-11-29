@@ -33,8 +33,10 @@ import { friendRoutes } from './routes/friends.js';
 import { followRoutes } from './routes/follows.js';
 import { musicRoutes } from './routes/music.js';
 import { courseworkSync } from './routes/coursework.js';
+import { registerDesktopBugKind } from './providers/spotify-desktop-bug.js';
 
 export async function integrationRoutes(app: FastifyInstance): Promise<void> {
+  registerDesktopBugKind();
   await accountRoutes(app);
   await spotifyRoutes(app);
   await friendRoutes(app);

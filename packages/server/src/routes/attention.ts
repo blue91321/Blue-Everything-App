@@ -46,6 +46,38 @@ let lastSweepAt = 0;
 /** When an agent last reported, for `phoneOnlyDelivery` to stand aside. */
 let lastReportAt = 0;
 
+/**
+ * A report with nothing in it that names a window or a game, for an install
+ * that said no to being watched (`noticeActivity`, asked in onboarding).
+ *
+ * What stays is whether you are at the PC: idle time, sound and Windows' Do
+ * Not Disturb, which is what sends a reminder to the phone when you are away.
+ * `in-game` becomes `free`, since off means a reminder may arrive mid-game,
+ * and a reason is kept only where it names nothing ("no input for 12m",
+ * "Windows reports quiet time").
+ */
+export function withoutNames(report: AttentionReport): AttentionReport {
+  const state = report.state === 'in-game' ? 'free' : report.state;
+  const reason =
+    state === 'away' || (state === 'focused' && report.reason.startsWith('Windows reports'))
+      ? report.reason
+      : state === 'focused'
+        ? 'something is fullscreen'
+        : 'at the PC';
+  return {
+    ...report,
+    state,
+    reason,
+    exe: null,
+    title: null,
+    liveGames: [],
+    fullscreenApp: null,
+    gamePaths: {},
+    gameUrls: {},
+    stoppingPoint: report.stoppingPoint ? { quality: report.stoppingPoint.quality, reason: 'a break' } : null,
+  };
+}
+
 /** No word from an agent for this long, and a copy delivers to the phone by itself. */
 const NO_AGENT_MS = 5 * 60_000;
 /** How often it does. */
@@ -127,7 +159,11 @@ export async function attentionRoutes(app: FastifyInstance): Promise<void> {
     // from before `/api/agent/alive` existed still keeps a newer server up.
     agentCheckedIn();
     lastReportAt = Date.now();
-    const report = attentionReportSchema.parse(request.body);
+    const sent = attentionReportSchema.parse(request.body);
+    // Off, nothing that names a window or a game is kept or acted on, whatever
+    // the agent sent: it learns the switch from this answer, so its first report
+    // after starting, or an older agent's every report, may still carry them.
+    const report = (await getSettings()).noticeActivity ? sent : withoutNames(sent);
     const at = report.at ?? Date.now();
 
     lastWindowsDnd = { value: report.windowsDnd, at: Date.now() };
@@ -288,7 +324,9 @@ export async function attentionRoutes(app: FastifyInstance): Promise<void> {
        * was shaped to avoid; the agent compares the hash and fetches the list
        * only when it has actually moved.
        */
-      gameDetectionEnabled: Boolean(prefs.gameDetectionEnabled),
+      // Not watching at all means not watching for games either.
+      gameDetectionEnabled: Boolean(prefs.gameDetectionEnabled) && Boolean(prefs.noticeActivity),
+      noticeActivity: Boolean(prefs.noticeActivity),
       gamesVersion: await gamesVersion(),
       /*
        * Which tone each moment gets. On the *attention* heartbeat for the same

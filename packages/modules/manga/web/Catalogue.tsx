@@ -146,17 +146,14 @@ export function Catalogue({ series, onCompare }: { series: SeriesSummary[]; onCo
           search a month and a recount a week.
         </label>
       )}
-      <label className="meta">
-        <input type="checkbox" checked={data.settings.nudge} onChange={(e) => void act(() => manga.catalogue.settings({ nudge: e.target.checked }))} /> Tell me when another
-        source has more chapters than mine. Said once per lead, again only if it grows; never for a series on a hidden shelf.
-      </label>
+      <p className="meta">Telling you when another source is ahead is switched in More → Notifications.</p>
       <label className="meta">
         <input type="checkbox" checked={data.settings.background} onChange={(e) => void act(() => manga.catalogue.settings({ background: e.target.checked }))} /> Map
         whole sources in the background, a few pages a sweep and only while Suwayomi is already running.
       </label>
 
       {data.ahead.length > 0 && (
-        <details className="manga-catalogue-ahead" open>
+        <details className="manga-catalogue-ahead">
           <summary>More chapters elsewhere ({data.ahead.length})</summary>
           {data.ahead.map((a) => {
             const s = byId.get(a.id);

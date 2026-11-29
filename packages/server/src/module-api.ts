@@ -213,3 +213,11 @@ export { parseHiddenProviders, parsePanelList } from './routes/settings.js';
  * say the nudge will not show, rather than claiming it was sent.
  */
 export { currentQuietReason } from './routes/settings.js';
+
+/**
+ * Raising a nudge, and the kinds Settings → Notifications lists. A package
+ * registers each kind it raises as it loads (`provideNudgeKind`, handing over
+ * its own switch if it has one) and raises through `raiseNudge`, which sets
+ * the kind and refuses while it is switched off. See `nudge-kinds.ts`.
+ */
+export { nudgeKindIsOn, provideNudgeKind, raiseNudge, type NudgeKind } from './nudge-kinds.js';

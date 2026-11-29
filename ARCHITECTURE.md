@@ -7,13 +7,15 @@ something here is not enough.
 
 ## The idea, in one paragraph
 
-The app is an **interruption-aware nudge engine**. An agent on the PC watches
-what you are doing (in a game, in a call, away) and reports it to the server a
-few times a minute. The server keeps a queue of reminders (nudges) and, on each
-report, decides whether this is a good moment to deliver one. Tasks, habits,
-notes and the optional packages exist to give that engine something worth
-saying. When a design choice is unclear, pick the one that makes nudges land at
-better moments.
+The app is the things one person uses every day, in one place, and its core is
+an **interruption-aware nudge engine**. An agent on the PC watches what you are
+doing (in a game, in a call, away) and reports it to the server a few times a
+minute. The server keeps a queue of reminders (nudges) and, on each report,
+decides whether this is a good moment to deliver one. Tasks and habits feed it;
+the packages (manga, the vault, blueprints and the rest) mostly stand on their
+own. When a choice about reminders is unclear, pick the one that makes nudges
+land at better moments. How much the agent watches is the person's to say: setup
+asks, and with it off only idle time, sound and Do Not Disturb are read.
 
 ```
 packages/agent  ──HTTP──►  packages/server  ◄──HTTP──  packages/web (the app, in a

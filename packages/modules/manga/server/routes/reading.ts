@@ -11,7 +11,7 @@ import { applyReadMark, placeIsAtEnd } from '../read-marks.js';
 import { isWholeImage } from '../../web/image-bytes.js';
 import { PageFetchError, sharedPage } from '../page-fetch.js';
 import { compressCached, originalSizeHeader, qualityFrom } from '../compress.js';
-import { read, write, readPositions, writePosition, type ReadingPosition, type Store } from '../library.js';
+import { read, write, readPositions, writePosition, trustsOrder, type ReadingPosition, type Store } from '../library.js';
 import { SourceError, effectiveUrl } from '../sources.js';
 import { DEFAULT_BASE_URL } from '../suwayomi.js';
 import { suwayomiProcess } from '../process.js';
@@ -19,13 +19,17 @@ import {
   cachedPage,
   cachedPageList,
   chapterIsComplete,
+  chapterRefusal,
+  knownRefusal,
   fillChapter,
   forgetChapter,
   keepPage,
   readAheadAt,
   rememberChapter,
 } from '../page-cache.js';
-import { archivedPage, archivedPageList, refetchKeptChapter } from '../archive.js';
+import { archivedPage, archivedPageList, keptChapterList, refetchKeptChapter } from '../archive.js';
+import { promoteFullyKept, readsFromKept } from '../primary.js';
+import type { SourceChapter } from '../sources.js';
 import { currentPagePath, forgetPositions } from '../page-path.js';
 
 /** A chapter id as the reader sends it with a page (`c`): Suwayomi's, which is a number. */
@@ -64,6 +68,41 @@ export function readingRoutes(app: FastifyInstance): void {
   app.get('/api/manga/:id/chapters', async (request, reply) => {
     const { id } = request.params as { id: string };
     const { refresh } = request.query as { refresh?: string };
+
+    /*
+     * Read from the Local collection first (`Series.primary`): its chapters
+     * are the manifest's, which the archive's sweep keeps up with the site, so
+     * opening the list needs no Suwayomi at all. Asking the site (`refresh`)
+     * still goes to the source below, and what it lists that the collection
+     * does not have yet is added to the list.
+     */
+    promoteFullyKept([id]);
+    const fromKept = (() => {
+      const row = read().series.find((s) => s.id === id);
+      return row && readsFromKept(row) ? row : null;
+    })();
+    const keptList = (row: NonNullable<typeof fromKept>, extra: SourceChapter[] = []) => {
+      const kept = keptChapterList(row.id, row.source!.mangaId) ?? [];
+      const numbers = new Set(kept.map((c) => c.number));
+      const chapters: Array<SourceChapter & { kept: boolean }> = [
+        ...kept.map((c) => ({ id: c.chapterId, number: c.number, name: c.name, uploadedAt: null, scanlator: null, kept: c.done })),
+        ...extra.filter((c) => !numbers.has(c.number)).map((c) => ({ ...c, kept: false })),
+      ];
+      const read_ = new Set(row.readChapters);
+      const readOn = new Map(row.readLog.map((r) => [r.chapter, r.source]));
+      return {
+        seriesTitle: row.title,
+        sourceName: row.source!.sourceName,
+        mangaId: row.source!.mangaId,
+        primary: 'kept' as const,
+        position: readPositions()[id] ?? null,
+        chapters: chapters
+          .sort((a, b) => b.number - a.number)
+          .map((c) => ({ ...c, read: read_.has(c.number), readOn: readOn.get(c.number) ?? null })),
+      };
+    };
+    if (fromKept && refresh !== '1') return keptList(fromKept);
+
     const ctx = await reader(id);
     if ('error' in ctx) return reply.code(ctx.code).send({ error: ctx.error });
 
@@ -133,6 +172,7 @@ export function readingRoutes(app: FastifyInstance): void {
           }
         }
       }
+      if (fromKept) return keptList(fromKept, chapters);
       const read_ = new Set(ctx.series.readChapters);
       const readOn = new Map(ctx.series.readLog.map((r) => [r.chapter, r.source]));
       return {
@@ -280,6 +320,10 @@ export function readingRoutes(app: FastifyInstance): void {
         const store = read();
         return (store.series.find((s) => s.id === id) ?? store.glimpses.find((g) => g.id === id))?.pageMargins ?? null;
       })(),
+      /** Why this chapter's pages are refused, when that is already known: see the `/order` route below. */
+      refused: trustsOrder(id) ? null : knownRefusal(id, chapterId),
+      /** False when the series' chapters are not checked for pages out of order (`Series.trustOrder`). */
+      checkOrder: !trustsOrder(id),
     });
 
     /*
@@ -329,6 +373,22 @@ export function readingRoutes(app: FastifyInstance): void {
       if (error instanceof SourceError) return reply.code(502).send({ error: error.message });
       throw error;
     }
+  });
+
+  /**
+   * Whether a chapter's pages are in their own order (2026-11-23): asked by the
+   * reader once it has every page. Waits for the reading cache to finish
+   * fetching the chapter, up to a minute and a half, then judges it from those
+   * copies (`chapterRefusal`). `refused` is the reason, or null when they are
+   * in order or it cannot tell. A chapter served from the Local collection is
+   * never refused here: one that was is not served (`refusal` in `archive.ts`).
+   */
+  app.get('/api/manga/:id/chapters/:chapterId/order', async (request, reply) => {
+    const { id, chapterId } = request.params as { id: string; chapterId: string };
+    if (!CHAPTER_ID.test(chapterId)) return reply.code(400).send({ error: 'which chapter?' });
+    // A series you said the check is wrong about is never refused (`Series.trustOrder`).
+    if (trustsOrder(id)) return { refused: null };
+    return { refused: await chapterRefusal(id, chapterId) };
   });
 
   /**

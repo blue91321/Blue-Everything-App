@@ -14,6 +14,8 @@ import { extensionUsage, readAskedBy, readFlags, setFlag, type ExtensionUsage } 
 import { extensionCheck, extensionNote, noteExtensionCheck, updateWaitingExtensions } from '../setup.js';
 import { registerUiProxy, mintSession, sessionCookie, UI_PREFIX } from '../uiproxy.js';
 import { GUEST_SOURCES, askHost } from './shared.js';
+import { likelyHints } from '../likely-sources.js';
+import { suggestExtensions } from '../../web/likely-sources.js';
 
 export function extensionRoutes(app: FastifyInstance): void {
   /* ---- Suwayomi's own UI, inside this app ---- */
@@ -159,6 +161,27 @@ export function extensionRoutes(app: FastifyInstance): void {
    * installing: a flag is a note on a list and runs nothing, which is what lets
    * a phone, where installing is refused, still ask for a source.
    */
+  /**
+   * The extensions that might have a series, for Manage extensions opened from
+   * the comparison (2026-11-26): the evidence is `likelyHints`, the matching
+   * `suggestExtensions`. Only ones not installed are suggested, since the
+   * comparison already asked every installed one.
+   */
+  app.get('/api/manga/:id/likely-sources', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const ctx = await catalogue();
+    if ('error' in ctx) return reply.code(ctx.code).send({ error: ctx.error });
+    const found = await likelyHints(id);
+    if (!found) return reply.code(404).send({ error: 'no such series' });
+    try {
+      const extensions = await ctx.adapter.extensions(false);
+      return { title: found.title, ...suggestExtensions(extensions, found.hints) };
+    } catch (error) {
+      if (error instanceof SourceError) return reply.code(502).send({ error: error.message });
+      throw error;
+    }
+  });
+
   app.put('/api/manga/extensions/:pkg/flag', async (request, reply) => {
     const { pkg } = request.params as { pkg: string };
     const body = request.body as { flagged?: unknown } | null;

@@ -161,6 +161,13 @@ export class AttentionMonitor extends EventEmitter<AttentionMonitorEvents> {
   private launcherRunning = false;
   private lastSnapshotAt = 0;
   private lastForegroundExe = '';
+  /**
+   * Whether to look at the screen: the window in front and the process list.
+   * Off (`noticeActivity`, asked in onboarding), only idle time, sound and
+   * Windows' notification state are read, so the state is `free`, `focused`
+   * (Windows says so) or `away`, and never `in-game`.
+   */
+  private watching = true;
 
   readonly stats: SensorStats = { ticks: 0, snapshots: 0, snapshotMsTotal: 0 };
 
@@ -189,6 +196,19 @@ export class AttentionMonitor extends EventEmitter<AttentionMonitorEvents> {
    * nudge), so it lands at once instead of on the next heartbeat. Costs one
    * tick, and the rhythm carries on from here.
    */
+  /** From the server's answer to each report; takes effect on the next tick. */
+  setWatching(on: boolean): void {
+    if (on === this.watching) return;
+    this.watching = on;
+    if (!on) {
+      this.trackedGames.clear();
+      this.launcherRunning = false;
+      this.lastCovering = null;
+    }
+    // Back on: scan at the next tick rather than waiting out the interval.
+    this.lastSnapshotAt = 0;
+  }
+
   checkNow(): void {
     if (!this.timer) return;
     clearTimeout(this.timer);
@@ -245,7 +265,7 @@ export class AttentionMonitor extends EventEmitter<AttentionMonitorEvents> {
     const at = new Date();
     const now = at.getTime();
 
-    const foreground = getForegroundWindow();
+    const foreground = this.watching ? getForegroundWindow() : null;
     const idleMs = getIdleMs();
     const notificationState = getNotificationState();
 
@@ -258,7 +278,7 @@ export class AttentionMonitor extends EventEmitter<AttentionMonitorEvents> {
       }
     }
 
-    this.refreshProcesses(now, foreground?.exe ?? '', trackedDied);
+    if (this.watching) this.refreshProcesses(now, foreground?.exe ?? '', trackedDied);
 
     const liveGames = [...this.trackedGames.keys()];
     const windowsDnd =
@@ -339,7 +359,9 @@ export class AttentionMonitor extends EventEmitter<AttentionMonitorEvents> {
       return { ...base, state: 'in-game', reason: `${liveGames.join(', ')} running` };
     }
 
-    if (notificationState === NotificationState.RUNNING_D3D_FULL_SCREEN) {
+    // Not watching: an app holding the display is not taken for a game either,
+    // since off means a reminder may arrive mid-game.
+    if (this.watching && notificationState === NotificationState.RUNNING_D3D_FULL_SCREEN) {
       const exe = foreground?.exe ?? '';
       /*
        * Still `in-game`: something has taken the display outright, and that is

@@ -1,0 +1,629 @@
+/*
+ * The blocks view (`Blocks.tsx`). Scratch's shapes and colours, a little
+ * deeper so white words read on them: stacks that click together by a tab at
+ * the bottom, C-blocks with an arm down the left, rounded values and pointed
+ * yes-or-no questions. The colours mean a category, as Scratch's do, and are
+ * the same in both themes; only the canvas behind them follows the theme.
+ */
+.sb-root {
+  --sb-control: #e48a00;
+  --sb-variables: #e9700e;
+  --sb-operators: #3c9f3c;
+  --sb-functions: #e8506f;
+  --sb-calls: #3b78de;
+  --sb-looks: #8452e0;
+  --sb-lists: #e0571a;
+  --sb-types: #2f93ba;
+  --sb-modules: #0b9c73;
+  --sb-values: #6b7180;
+  --sb-raw: #5f6573;
+  --sb-note-bg: #fef49c;
+  --sb-note-text: #3d3914;
+  --sb-note-edge: #d6c656;
+  --sb-field-bg: #ffffff;
+  --sb-field-text: #33384a;
+  --c: var(--sb-raw);
+  min-width: 0;
+}
+
+.sb-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-bottom: 8px;
+}
+
+.sb-bar > .meta {
+  flex: 1 1 260px;
+  margin: 0;
+}
+
+.sb-bar-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.sb-canvas {
+  overflow-x: auto;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background-color: var(--surface);
+  background-image: radial-gradient(color-mix(in srgb, var(--muted) 30%, transparent) 1px, transparent 1.5px);
+  background-size: 22px 22px;
+}
+
+.sb-script {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 60px;
+}
+
+.sb-script + .sb-script {
+  margin-top: 26px;
+}
+
+.sb-control { --c: var(--sb-control); }
+.sb-variables { --c: var(--sb-variables); }
+.sb-operators { --c: var(--sb-operators); }
+.sb-functions { --c: var(--sb-functions); }
+.sb-calls { --c: var(--sb-calls); }
+.sb-looks { --c: var(--sb-looks); }
+.sb-lists { --c: var(--sb-lists); }
+.sb-types { --c: var(--sb-types); }
+.sb-modules { --c: var(--sb-modules); }
+.sb-values { --c: var(--sb-values); }
+.sb-raw { --c: var(--sb-raw); }
+
+.sb {
+  --edge: color-mix(in srgb, var(--c), #000 24%);
+  color: #fff;
+  font: 600 0.8125rem/1.3 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  text-shadow: 0 1px 0 rgb(0 0 0 / 0.18);
+}
+
+/* ---- Stacks ---- */
+
+.sb-items {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/*
+ * Its comments beside it when there is room, and above it when there is not
+ * (`wrap-reverse` puts the line that wraps on top): a comment says what the
+ * block under it does, so under the block would be the wrong side.
+ */
+.sb-item {
+  display: flex;
+  flex-wrap: wrap-reverse;
+  align-items: flex-end;
+  gap: 4px 10px;
+  max-width: 100%;
+}
+
+.sb-item + .sb-item {
+  margin-top: -1px;
+}
+
+.sb-block {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+  padding: 6px 8px 8px;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  background: var(--c);
+}
+
+.sb-head,
+.sb-c-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+/* The tab under a stack block that the next one clicks onto. */
+.sb-item > .sb-block:not(.sb-cap)::after,
+.sb-item > .sb-c::after {
+  content: '';
+  position: absolute;
+  bottom: -7px;
+  left: 14px;
+  z-index: 2;
+  width: 22px;
+  height: 7px;
+  border: 1px solid var(--edge);
+  border-top: 0;
+  border-radius: 0 0 5px 5px;
+  background: var(--c);
+}
+
+.sb-cap {
+  border-bottom-width: 3px;
+}
+
+/* Scratch's "define" and "when" blocks: rounded on top. */
+.sb-hat.sb-block,
+.sb-hat > .sb-c-head:first-child {
+  padding-top: 12px;
+  border-top-left-radius: 22px;
+  border-top-right-radius: 22px;
+}
+
+/* ---- C-blocks ---- */
+
+.sb-c {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: 100%;
+}
+
+.sb-c-head {
+  padding: 6px 8px;
+  border: 1px solid var(--edge);
+  border-bottom: 0;
+  background: var(--c);
+}
+
+.sb-c-head:first-child {
+  border-radius: 4px 4px 4px 0;
+}
+
+.sb-c-head:not(:first-child) {
+  border-top: 0;
+  border-radius: 0 4px 4px 0;
+}
+
+.sb-c-arm {
+  position: relative;
+  min-width: 0;
+  max-width: calc(100% - 16px);
+  min-height: 24px;
+  padding: 2px 0 9px;
+  border-left: 16px solid var(--c);
+}
+
+.sb-c-arm::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -17px;
+  width: 1px;
+  background: var(--edge);
+}
+
+.sb-c-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 56px;
+  min-height: 14px;
+  padding: 2px 8px 4px;
+  border: 1px solid var(--edge);
+  border-top: 0;
+  border-radius: 0 4px 4px 4px;
+  background: var(--c);
+}
+
+.sb-c-foot:empty {
+  padding: 0;
+  height: 14px;
+}
+
+.sb-fold {
+  padding: 0 5px;
+  border: 0;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 0.2);
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+
+.sb-folded {
+  margin: 2px 6px;
+  padding: 3px 8px;
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  background: var(--surface-raised);
+  color: var(--muted);
+  font: 500 0.75rem/1.3 system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.sb-empty {
+  display: block;
+  width: 40px;
+  height: 18px;
+}
+
+/* ---- Values ---- */
+
+.sb-reporter,
+.sb-boolean {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 5px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 2px 9px;
+  background: var(--c);
+  vertical-align: middle;
+}
+
+/* Round on one line, and a rounded box rather than a huge oval once it wraps onto several. */
+.sb-reporter {
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+}
+
+.sb-boolean {
+  padding: 3px 15px;
+  clip-path: polygon(11px 0, calc(100% - 11px) 0, 100% 50%, calc(100% - 11px) 100%, 11px 100%, 0 50%);
+}
+
+/* A value holding a whole stack or a screen is too big to be round. */
+.sb-reporter:has(.sb-tallslot),
+.sb-boolean:has(.sb-tallslot) {
+  border-radius: 10px;
+  clip-path: none;
+}
+
+.sb-tallslot {
+  flex-basis: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.sb-word {
+  white-space: nowrap;
+}
+
+.sb-callee {
+  font-weight: 800;
+}
+
+.sb-name {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c), #000 16%);
+  overflow-wrap: anywhere;
+}
+
+/* A value that is only a name is the name. */
+.sb-reporter > .sb-name:only-child {
+  padding: 0;
+  background: none;
+}
+
+.sb-type {
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--sb-types), #000 30%);
+  border-radius: 4px;
+  background: var(--sb-types);
+  color: #fff;
+  font: 500 0.75rem/1.4 ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  text-shadow: none;
+  overflow-wrap: anywhere;
+}
+
+.sb-code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 0.2);
+  color: #fff;
+  font: 500 0.75rem/1.4 ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  text-shadow: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sb-field {
+  display: inline-block;
+  max-width: 100%;
+  min-width: 1.6em;
+  padding: 1px 8px;
+  border: 1px solid color-mix(in srgb, var(--c), #000 25%);
+  border-radius: 999px;
+  background: var(--sb-field-bg);
+  color: var(--sb-field-text);
+  font: 500 0.8125rem/1.3 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  text-shadow: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  vertical-align: middle;
+}
+
+.sb-field.empty {
+  color: color-mix(in srgb, var(--sb-field-text), transparent 55%);
+  font-style: italic;
+}
+
+.sb-input {
+  box-sizing: content-box;
+  min-width: 2ch;
+}
+
+.sb-input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.sb-input.wrong {
+  outline: 2px solid var(--danger);
+}
+
+.sb-rawcode {
+  display: block;
+  max-width: 100%;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--c);
+  font: 500 0.75rem/1.4 ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  text-shadow: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sb-line {
+  margin-left: auto;
+  padding: 0 3px;
+  border: 0;
+  background: none;
+  color: rgb(255 255 255 / 0.72);
+  font: 500 0.6875rem/1 ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  text-shadow: none;
+  cursor: pointer;
+}
+
+.sb-line:hover,
+.sb-line:focus-visible {
+  color: #fff;
+  text-decoration: underline;
+}
+
+/* ---- Comments, as sticky notes ---- */
+
+/* Beside the block, shrinking rather than dropping underneath, so the stack stays clicked together. */
+.sb-notes {
+  display: flex;
+  flex: 0 1 40ch;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 12ch;
+  padding-top: 4px;
+}
+
+.sb-note {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 3px 8px;
+  border: 1px solid var(--sb-note-edge);
+  border-radius: 4px;
+  background: var(--sb-note-bg);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+  color: var(--sb-note-text);
+  font: 400 0.75rem/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sb-note.open {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ---- Moving, deleting and adding ---- */
+
+/* The grip a block is carried by. Only it takes `touch-action: none`, so a finger still scrolls the page everywhere else. */
+.sb-grip {
+  margin-left: -2px;
+  padding: 0 3px;
+  color: rgb(255 255 255 / 0.75);
+  font-size: 0.95rem;
+  line-height: 1;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.sb-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.sb-value > .sb-grip {
+  color: var(--muted);
+}
+
+.sb-head:has(> .sb-grip),
+.sb-c-head:has(> .sb-grip) {
+  cursor: grab;
+}
+
+body.sb-dragging,
+body.sb-dragging * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+
+.sb-item.carried {
+  opacity: 0.35;
+}
+
+/* Where the block will go: a line that takes no room, so nothing moves under the pointer while it is aimed. */
+.sb-drop {
+  position: relative;
+  z-index: 3;
+  width: 140px;
+  height: 0;
+  margin: -2px 0;
+  border-top: 4px solid var(--accent);
+  border-radius: 2px;
+}
+
+.sb-drop.no {
+  border-top-style: dashed;
+  border-top-color: var(--danger);
+}
+
+.sb-gap {
+  margin: 2px 0;
+  padding: 0 12px;
+  border: 1px dashed var(--accent);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--accent);
+  font: 600 0.75rem/1.5 system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.sb-ghost {
+  position: fixed;
+  z-index: 1000;
+  max-width: 320px;
+  padding: 5px 10px;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  background: var(--c);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.35);
+  pointer-events: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-bin {
+  position: fixed;
+  bottom: 16px;
+  left: 50%;
+  z-index: 999;
+  padding: 14px 28px;
+  border: 2px dashed var(--danger);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.3);
+  color: var(--text);
+  font-weight: 600;
+  transform: translateX(-50%);
+}
+
+.sb-bin.over {
+  background: var(--danger);
+  color: #fff;
+}
+
+.sb-palette {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+}
+
+.sb-palette-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.sb-palette-group > .meta {
+  min-width: 70px;
+}
+
+.sb-chip {
+  padding: 5px 10px;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  background: var(--c);
+  cursor: grab;
+  touch-action: none;
+}
+
+.sb-chip.chosen {
+  outline: 3px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.sb-placing {
+  position: sticky;
+  top: 8px;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
+/* A name typed into where it is given: its pill, with a dashed edge to say it can be typed in. */
+.sb-name.sb-input,
+.sb-callee.sb-input {
+  border: 1px dashed rgb(255 255 255 / 0.55);
+  border-radius: 999px;
+  color: #fff;
+  font: inherit;
+  text-shadow: none;
+}
+
+.sb-name.sb-input {
+  background: color-mix(in srgb, var(--c), #000 16%);
+}
+
+.sb-callee.sb-input {
+  padding: 0 5px;
+  background: rgb(0 0 0 / 0.12);
+  font-weight: 800;
+}
+
+.sb-dialog-back {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgb(0 0 0 / 0.45);
+}
+
+.sb-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(760px, 100%);
+}
+
+.sb-dialog-text {
+  width: 100%;
+  box-sizing: border-box;
+  font: 0.8125rem/1.45 ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  white-space: pre;
+  tab-size: 2;
+}
+
+.sb-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}

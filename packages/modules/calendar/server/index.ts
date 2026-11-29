@@ -9,13 +9,13 @@
  * readers and not every screen.
  */
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { changes, type ChangeScope } from '@everything/server/module-api';
+import { changes, provideNudgeKind, type ChangeScope } from '@everything/server/module-api';
 import { looksLikeIcs, parseIcs } from './ics.js';
 import { fetchLink, LinkRefused, maskLink } from './link.js';
 import { mergeEvents } from './merge.js';
 import { occurrencesIn } from './occurrences.js';
 import { cleanRepeat } from './recur.js';
-import { forgetEvent, LINK_STALE, onWake, schedule, stop } from './reminders.js';
+import { CALENDAR_KIND, forgetEvent, LINK_STALE, onWake, schedule, stop } from './reminders.js';
 import { cleanEvent, cleanOffsets, cleanReminders, COLORS, defaultCalendar, newId, read, StoreUnreadable, write, type CalEvent, type Calendar, type Store } from './store.js';
 import { addDays, dateOf, DATE, DATETIME, DAY, isZone, serverZone } from './time.js';
 import { dueTasks, TASK_LAYERS, type TaskLayer } from './tasks.js';
@@ -173,6 +173,30 @@ export function shiftSkips(skip: string[], from: string, to: string): string[] {
 const untilBefore = (ev: CalEvent, occurrence: string): string => (ev.allDay ? addDays(dateOf(occurrence), -1) : `${addDays(dateOf(occurrence), -1)}T23:59`);
 
 export async function routes(app: FastifyInstance): Promise<void> {
+  // Settings → Notifications lists event reminders, with the Calendar's own switch as theirs.
+  provideNudgeKind({
+    id: CALENDAR_KIND,
+    label: 'Events',
+    about: 'How long before: ⚙ Calendars on the Calendar.',
+    group: 'Reminders',
+    isOn: () => {
+      try {
+        return read().reminders.enabled;
+      } catch {
+        return false;
+      }
+    },
+    setOn: async (on) => {
+      const store = read();
+      const was = store.reminders.enabled;
+      store.reminders = cleanReminders({ ...store.reminders, enabled: on });
+      write(store);
+      announce();
+      // As the Calendar's own switch does: what is waiting is taken back.
+      if (was && !on) await forgetEvent(store.events.map((e) => e.id));
+      schedule();
+    },
+  });
   onWake((now) => refreshStale(now, LINK_STALE));
   schedule();
   app.addHook('onClose', async () => stop());

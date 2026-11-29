@@ -15,8 +15,20 @@
  * exception: there can be hundreds, and a row each would bury the handful that
  * genuinely need a look. The Library's "No source yet" filter lists them, and
  * a cover there opens the search for one.
+ *
+ * **Four sections, not one long page** (2026-11-28, asked for as "separate
+ * the stuff in the more tab to make it easier to navigate"): Follow (finding
+ * a series, and the ones that need a look), Notifications (new chapters and
+ * what they do), Reading (privately, the log, fetching ahead, shelves, the
+ * Dashboard card) and Sources (setup, switching when one fails, the chapter
+ * catalogue, the Cloudflare helper, the test series). It had grown to eleven
+ * cards, with shelves and the Dashboard card inside "New chapters". The
+ * section is remembered per device; setup that needs doing opens Sources, and
+ * the Dashboard card's button opens Reading.
  */
 import { thePc } from '@app/device';
+import { Editable } from '@app/ui-text';
+import { NotifyKinds } from '@app/NotifyKinds';
 import { useEffect, useRef, useState } from 'react';
 import { Cover } from './Cover';
 import { isIncognito, setIncognito } from './incognito';
@@ -24,6 +36,26 @@ import { logCsv, logSize, syncLog, unsentCount } from './reading-log';
 import { SourceCard } from './SourceCard';
 import { Catalogue } from './Catalogue';
 import { manga, type Candidate, type FlareState, type Library, type SeriesSummary, type TestSourceState } from './manga-api';
+
+type Section = 'follow' | 'notifications' | 'reading' | 'sources';
+const SECTIONS: Array<{ id: Section; label: string }> = [
+  { id: 'follow', label: 'Follow' },
+  { id: 'notifications', label: 'Notifications' },
+  { id: 'reading', label: 'Reading' },
+  { id: 'sources', label: 'Sources' },
+];
+const SECTION_KEY = 'manga.more.section';
+/** Manga's kinds of notification (`server/nudge-kinds.ts`), shown under Notifications. */
+const MANGA_KINDS = ['manga-release', 'manga-elsewhere'];
+
+function storedSection(): Section | null {
+  try {
+    const v = localStorage.getItem(SECTION_KEY);
+    return SECTIONS.some((s) => s.id === v) ? (v as Section) : null;
+  } catch {
+    return null;
+  }
+}
 
 const STATUS_LABEL: Record<SeriesSummary['status'], string> = {
   ongoing: 'ongoing',
@@ -141,7 +173,7 @@ function TestSeriesCard({ local }: { local: boolean }) {
           <div className="title">Test series (this PC only)</div>
           <div className="meta">
             {state.on
-              ? 'Test A and Test B are in your Library, each on a made-up source of its own. They are one series under two names, so Other sources, reading a chapter from another source and Switch sources lead from one to the other. Nothing is fetched from anywhere, and Suwayomi need not be running.'
+              ? 'Test A and Test B are in your Library, each on a made-up source of its own. They are one series under two names, so Source management, reading a chapter from another source and Switch sources lead from one to the other. Nothing is fetched from anywhere, and Suwayomi need not be running.'
               : 'Adds Test A and Test B to your Library: made-up series on made-up sources, for trying the screens. Test A always works; Test B fails the way you pick, so you can use the app’s own ways round it to read Test A. Only on this PC, and switching off takes both out again.'}
           </div>
         </div>
@@ -448,7 +480,7 @@ function NotifyScope({
               disabled={busy}
               onChange={(e) => change({ ...draft, favourites: e.target.checked })}
             />{' '}
-            ★ Favourites ({favourites})
+            ★ Favorites ({favourites})
           </label>
           {libraries.map((l) => (
             <label key={l.id} className="meta">
@@ -517,10 +549,23 @@ export function More({
   const [checking, setChecking] = useState(false);
   const [sweep, setSweep] = useState<string | null>(null);
   const [savingReleaseTasks, setSavingReleaseTasks] = useState(false);
-  const [savingNudges, setSavingNudges] = useState(false);
   const [savingAhead, setSavingAhead] = useState(false);
   const [savingShelf, setSavingShelf] = useState(false);
   const shelfRef = useRef<HTMLDivElement | null>(null);
+  // Setup that needs doing is the one thing on this tab that matters, so it opens there.
+  const [section, setSection] = useState<Section>(() => (setupFirst ? 'sources' : storedSection() ?? 'follow'));
+  const pick = (next: Section) => {
+    setSection(next);
+    try {
+      localStorage.setItem(SECTION_KEY, next);
+    } catch {
+      // A private window: the section is simply not remembered.
+    }
+  };
+  // The setup banner and the Dashboard card each ask for a card in one section.
+  useEffect(() => {
+    if (setupFocus) setSection('sources');
+  }, [setupFocus]);
 
   /*
    * Bring the shelf settings into view when the Dashboard card asked for them,
@@ -534,6 +579,7 @@ export function More({
    */
   useEffect(() => {
     if (!shelfFocus) return;
+    setSection('reading');
     const id = setTimeout(() => {
       const el = shelfRef.current;
       if (!el) return;
@@ -596,343 +642,366 @@ export function More({
 
   return (
     <div className="manga-more">
-      {setupFirst && sourceCard}
-      <form className="card manga-search" onSubmit={runSearch}>
-        <label htmlFor="manga-q">Follow a series by name</label>
-        <div className="row">
-          <input id="manga-q" value={query} placeholder="Title…" onChange={(e) => onQuery(e.target.value)} />
-          <button type="submit" className="btn primary" disabled={searching || query.trim().length < 2}>
-            {searching ? 'Searching…' : 'Search'}
+      <div className="tabs" role="tablist" aria-label="More sections">
+        {SECTIONS.map((s) => (
+          <button key={s.id} role="tab" aria-selected={section === s.id} className={`tab${section === s.id ? ' on' : ''}`} onClick={() => pick(s.id)}>
+            <Editable id={`tab:manga.more:${s.id}`} fallback={s.label} inButton />
+            {s.id === 'follow' && troubled.length > 0 && (
+              <span className="manga-more-count" title={`${troubled.length} need a look`}>
+                {troubled.length}
+              </span>
+            )}
           </button>
-        </div>
-        <p className="meta">
-          Looked up on MangaDex, which also tells us what it is called on MyAnimeList, AniList and MangaUpdates — so
-          everything else here is a lookup rather than a guess. To find one on your sources instead, use Browse.
-        </p>
-      </form>
-
-      {problem && <p className="banner">{problem}</p>}
-
-      {results !== null && (
-        <div className="card">
-          <h3>Results</h3>
-          {results.length === 0 && <p className="empty">Nothing matched.</p>}
-          {results.map((candidate) => (
-            <div className="manga-row" key={candidate.mangadexId ?? candidate.title}>
-              <Cover path={candidate.coverPath} title={candidate.title} size={40} />
-              <div className="manga-row-text">
-                <span className="title truncate">{candidate.title}</span>
-                {candidate.subtitle && <span className="meta"> {candidate.subtitle}</span>}
-                <span className="meta">
-                  {STATUS_LABEL[candidate.status]}
-                  {candidate.year ? ` · ${candidate.year}` : ''}
-                  {/*
-                    * Said before you add it rather than after: a series that can
-                    * never be watched saves perfectly and then never does anything.
-                    */}
-                  {!candidate.trackable && ' · MangaUpdates has no entry, so this one cannot be watched'}
-                </span>
-              </div>
-              <button className="btn" disabled={candidate.already} onClick={() => add(candidate)}>
-                {candidate.already ? 'Following' : 'Follow'}
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-
-      <Incognito />
-      <ReadingLog />
-
-      {/* Chapters on other sources: the chapter catalogue, its check and its mapping (`Catalogue.tsx`). */}
-      {data && <Catalogue series={data.series} onCompare={onCompare} />}
-
-      <div className="card">
-        <div className="row between">
-          <h3>New chapters</h3>
-          <button className="btn" onClick={checkNow} disabled={checking || !data || data.watching === 0}>
-            {checking ? 'Checking…' : 'Check now'}
-          </button>
-        </div>
-        {sweep && <p className="meta">{sweep}</p>}
-        {data && (
-          <p className="meta">
-            {data.watching > 0
-              ? `Watching ${data.watching} for new chapters: what you've read this month every half hour, this year's every six hours, and the rest once a day. Finished series are not checked.`
-              : 'Nothing is being watched, so no requests are made.'}{' '}
-            {/*
-              * Only while something still depends on MangaUpdates: with every
-              * series linked to a source, those numbers come from the site
-              * itself and the sentence would be false.
-              */}
-            {data.series.some((s) => !s.source && !s.origin) && (
-              <>
-                {data.credit} Numbers without a source are the newest release it has logged, and sites carrying
-                unofficial translations are often further ahead.
-              </>
-            )}
-          </p>
-        )}
-        {/* Hidden against an older server, which would ignore it. */}
-        {data?.releaseNudges !== undefined && (
-          <label className="meta">
-            <input
-              type="checkbox"
-              checked={data.releaseNudges}
-              disabled={savingNudges}
-              onChange={async (e) => {
-                setSavingNudges(true);
-                try {
-                  await manga.setReleaseNudges(e.target.checked);
-                  onChanged();
-                } finally {
-                  setSavingNudges(false);
-                }
-              }}
-            />{' '}
-            Notify me when a new chapter is out. Off, new chapters still show on the library — the NEW badge and the
-            count — and nothing waits on the Dashboard; switching it off clears the ones waiting now.
-          </label>
-        )}
-        {data?.releaseNudges && data.releaseNudgesFor !== undefined && (
-          <NotifyScope scope={data.releaseNudgesFor} libraries={data.libraries ?? []} series={data.series} onChanged={onChanged} />
-        )}
-        {data?.autoSwitchSources !== undefined && (
-          <label className="meta">
-            <input
-              type="checkbox"
-              checked={data.autoSwitchSources}
-              onChange={async (e) => {
-                await manga.setAutoSwitch(e.target.checked);
-                onChanged();
-              }}
-            />{' '}
-            Switch a series to another source when its source has failed for two days. It is switched only to a source
-            with exactly the same title that really has chapters, preferring one that reaches as far as you have read;
-            what you have read carries over, and its page says where it came from. Off, it stays until you change it.
-          </label>
-        )}
-        {/*
-          Shelves: made and named here, filled from each series' own menu.
-          Two places for one feature, and deliberately — naming a shelf is
-          something you do once and putting a series on one is something you do
-          while looking at that series, which is not this screen.
-        */}
-        {data?.libraries !== undefined && <Shelves libraries={data.libraries} onChanged={onChanged} />}
-
-        {/*
-          The Dashboard card. Here rather than on the Settings screen because
-          everything it decides is about *manga* — which series, in which order
-          — while Settings decides only whether the card is on the Dashboard at
-          all and where in the column it sits. The split is the same one the
-          live panel's scope draws, from the other side.
-        */}
-        {data?.shelfShow !== undefined && (
-          <div style={{ marginTop: 10 }} ref={shelfRef} className="manga-shelf-settings">
-            <div className="meta">On the Dashboard — add "My shelf" in Settings first</div>
-
-            <div className="row wrap" style={{ gap: '.35rem', marginTop: 6 }}>
-              {([
-                { key: 'all', label: 'Everything' },
-                { key: 'favourites', label: 'Favourites only' },
-              ] as const).map((option) => (
-                <button
-                  key={option.key}
-                  type="button"
-                  className={data.shelfShow === option.key ? 'btn primary' : 'btn subtle'}
-                  disabled={savingShelf}
-                  onClick={async () => {
-                    setSavingShelf(true);
-                    try {
-                      await manga.setShelf({ show: option.key });
-                      onChanged();
-                    } finally {
-                      setSavingShelf(false);
-                    }
-                  }}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="row wrap" style={{ gap: '.35rem', marginTop: 6 }}>
-              {([
-                { key: 'follow', label: 'Same as the Library tab' },
-                { key: 'read', label: 'Last read' },
-                { key: 'catchup', label: 'Most to catch up on' },
-                { key: 'updated', label: 'Last updated' },
-                { key: 'title', label: 'Title' },
-                { key: 'added', label: 'Recently added' },
-              ] as const).map((option) => (
-                <button
-                  key={option.key}
-                  type="button"
-                  className={data.shelfSort === option.key ? 'btn primary' : 'btn subtle'}
-                  disabled={savingShelf}
-                  onClick={async () => {
-                    setSavingShelf(true);
-                    try {
-                      await manga.setShelf({ sort: option.key });
-                      onChanged();
-                    } finally {
-                      setSavingShelf(false);
-                    }
-                  }}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-
-            {/*
-              Only while the order is pinned. In `follow` this box comes from
-              the Library tab along with the sort — the two are one control
-              there, and a second copy here that did nothing would be the lie
-              the disabled-slider case already argues against.
-            */}
-            {data.shelfSort !== 'follow' && (
-              <label className="meta" style={{ display: 'block', marginTop: 8 }}>
-                <input
-                  type="checkbox"
-                  checked={data.shelfNewFirst !== false}
-                  disabled={savingShelf}
-                  onChange={async (e) => {
-                    setSavingShelf(true);
-                    try {
-                      await manga.setShelf({ newFirst: e.target.checked });
-                      onChanged();
-                    } finally {
-                      setSavingShelf(false);
-                    }
-                  }}
-                />{' '}
-                New chapters on top
-              </label>
-            )}
-            {data.shelfSort !== 'follow' && (
-              <label className="meta" style={{ display: 'block', marginTop: 4 }}>
-                <input
-                  type="checkbox"
-                  checked={data.shelfFavFirst === true}
-                  disabled={savingShelf}
-                  onChange={async (e) => {
-                    setSavingShelf(true);
-                    try {
-                      await manga.setShelf({ favFirst: e.target.checked });
-                      onChanged();
-                    } finally {
-                      setSavingShelf(false);
-                    }
-                  }}
-                />{' '}
-                Favourites on top
-              </label>
-            )}
-
-            <div className="meta" style={{ marginTop: 6 }}>
-              {data.shelfSort === 'follow'
-                ? 'The card is ordered however this device has the Library tab sorted, including its "New chapters on top" and "Favourites on top" boxes — change any of them there and the card follows. Both are per device, so your PC and phone can differ.'
-                : 'A fixed order for the card, kept on the server, so every device shows it the same way. The Library tab keeps its own sort and its own boxes.'}
-            </div>
-          </div>
-        )}
-
-        {/*
-          Buttons rather than a slider, the same call the refresh rate and the
-          drawer breakpoint make: four named answers, where every position
-          between them is a worse version of a neighbour. Hidden entirely
-          against an older server, which would ignore the setting.
-        */}
-        {data?.readAheadChapters !== undefined && (
-          <div style={{ marginTop: 10 }}>
-            <div className="meta">Fetch ahead while reading</div>
-            <div className="row wrap" style={{ gap: '.35rem', marginTop: 6 }}>
-              {[0, 1, 2, 3].slice(0, (data.maxReadAhead ?? 3) + 1).map((n) => (
-                <button
-                  key={n}
-                  type="button"
-                  className={data.readAheadChapters === n ? 'btn primary' : 'btn subtle'}
-                  disabled={savingAhead}
-                  onClick={async () => {
-                    setSavingAhead(true);
-                    try {
-                      await manga.setReadAhead(n);
-                      onChanged();
-                    } finally {
-                      setSavingAhead(false);
-                    }
-                  }}
-                >
-                  {n === 0 ? 'Off' : n === 1 ? '1 chapter' : `${n} chapters`}
-                </button>
-              ))}
-            </div>
-            <div className="meta" style={{ marginTop: 6 }}>
-              {data.readAheadChapters === 0
-                ? 'Off — a chapter is only saved once you open it, so the next one loads from the source.'
-                : 'The next ' +
-                  (data.readAheadChapters === 1 ? 'chapter is' : `${data.readAheadChapters} chapters are`) +
-                  ' downloaded while you read, so they open from ' +
-                  thePc() +
-                  '. Only while the source is already' +
-                  ' running — this never starts it — and the ten kept chapters still favour what you opened' +
-                  ' yourself.'}
-            </div>
-          </div>
-        )}
-        {data?.releaseTasks !== undefined && (
-          <label className="meta">
-            <input
-              type="checkbox"
-              checked={data.releaseTasks}
-              disabled={savingReleaseTasks}
-              onChange={async (e) => {
-                setSavingReleaseTasks(true);
-                try {
-                  await manga.setReleaseTasks(e.target.checked);
-                  onChanged();
-                } finally {
-                  setSavingReleaseTasks(false);
-                }
-              }}
-            />{' '}
-            Also add each new chapter to Tasks, so it sits on the Dashboard until you tick it off.
-          </label>
-        )}
+        ))}
       </div>
 
-      {troubled.length > 0 && (
-        <div className="card">
-          <h3>Needs a look ({troubled.length})</h3>
-          {troubled.map((s) => (
-            <div className="manga-row" key={s.id}>
-              <Cover path={s.coverPath} title={s.title} size={32} />
-              <div className="manga-row-text">
-                <span className="title truncate">{s.title}</span>
-                {!s.source && <span className="meta">No source to read it from yet.</span>}
-                {/*
-                  * The failure is shown beside the reading it could not
-                  * replace, never instead of it — the tile still carries the
-                  * last number, with a ! on the cover pointing here.
-                  */}
-                {s.error && <span className="meta urgent">Last check failed: {s.error}</span>}
-                {s.notWatchingBecause && <span className="meta">Not watched — {s.notWatchingBecause}</span>}
-              </div>
-              {!s.source && (
-                <button className="btn subtle" onClick={() => onCompare(s)}>
-                  Find a source
+      {section === 'follow' && (
+        <>
+        <form className="card manga-search" onSubmit={runSearch}>
+          <label htmlFor="manga-q">Follow a series by name</label>
+          <div className="row">
+            <input id="manga-q" value={query} placeholder="Title…" onChange={(e) => onQuery(e.target.value)} />
+            <button type="submit" className="btn primary" disabled={searching || query.trim().length < 2}>
+              {searching ? 'Searching…' : 'Search'}
+            </button>
+          </div>
+          <p className="meta">
+            Looked up on MangaDex, which also tells us what it is called on MyAnimeList, AniList and MangaUpdates — so
+            everything else here is a lookup rather than a guess. To find one on your sources instead, use Browse.
+          </p>
+        </form>
+
+        {problem && <p className="banner">{problem}</p>}
+
+        {results !== null && (
+          <div className="card">
+            <h3>Results</h3>
+            {results.length === 0 && <p className="empty">Nothing matched.</p>}
+            {results.map((candidate) => (
+              <div className="manga-row" key={candidate.mangadexId ?? candidate.title}>
+                <Cover path={candidate.coverPath} title={candidate.title} size={40} />
+                <div className="manga-row-text">
+                  <span className="title truncate">{candidate.title}</span>
+                  {candidate.subtitle && <span className="meta"> {candidate.subtitle}</span>}
+                  <span className="meta">
+                    {STATUS_LABEL[candidate.status]}
+                    {candidate.year ? ` · ${candidate.year}` : ''}
+                    {/*
+                      * Said before you add it rather than after: a series that can
+                      * never be watched saves perfectly and then never does anything.
+                      */}
+                    {!candidate.trackable && ' · MangaUpdates has no entry, so this one cannot be watched'}
+                  </span>
+                </div>
+                <button className="btn" disabled={candidate.already} onClick={() => add(candidate)}>
+                  {candidate.already ? 'Following' : 'Follow'}
                 </button>
-              )}
-            </div>
-          ))}
-        </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {troubled.length > 0 && (
+          <div className="card">
+            <h3>Needs a look ({troubled.length})</h3>
+            {troubled.map((s) => (
+              <div className="manga-row" key={s.id}>
+                <Cover path={s.coverPath} title={s.title} size={32} />
+                <div className="manga-row-text">
+                  <span className="title truncate">{s.title}</span>
+                  {!s.source && <span className="meta">No source to read it from yet.</span>}
+                  {/*
+                    * The failure is shown beside the reading it could not
+                    * replace, never instead of it — the tile still carries the
+                    * last number, with a ! on the cover pointing here.
+                    */}
+                  {s.error && <span className="meta urgent">Last check failed: {s.error}</span>}
+                  {s.notWatchingBecause && <span className="meta">Not watched — {s.notWatchingBecause}</span>}
+                </div>
+                {!s.source && (
+                  <button className="btn subtle" onClick={() => onCompare(s)}>
+                    Find a source
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+        </>
       )}
 
+      {section === 'notifications' && (
+        <>
+          {/*
+            Manga's two kinds of notification, drawn by core's own component so
+            they look and read exactly as Settings → Notifications does: the
+            same switches, the same counts (`NotifyKinds.tsx`). They were a
+            checkbox here and one in Sources' catalogue card.
+          */}
+          <NotifyKinds only={MANGA_KINDS} onChanged={onChanged} />
+          {data?.releaseNudges && data.releaseNudgesFor !== undefined && (
+            <div className="card">
+              <h3>Which series notify</h3>
+              <NotifyScope scope={data.releaseNudgesFor} libraries={data.libraries ?? []} series={data.series} onChanged={onChanged} />
+            </div>
+          )}
+          <div className="card">
+          <div className="row between">
+            <h3>Checking for new chapters</h3>
+            <button className="btn" onClick={checkNow} disabled={checking || !data || data.watching === 0}>
+              {checking ? 'Checking…' : 'Check now'}
+            </button>
+          </div>
+          {sweep && <p className="meta">{sweep}</p>}
+          {data && (
+            <p className="meta">
+              {data.watching > 0
+                ? `Watching ${data.watching} for new chapters: what you've read this month every half hour, this year's every six hours, and the rest once a day. Finished series are not checked.`
+                : 'Nothing is being watched, so no requests are made.'}{' '}
+              {/*
+                * Only while something still depends on MangaUpdates: with every
+                * series linked to a source, those numbers come from the site
+                * itself and the sentence would be false.
+                */}
+              {data.series.some((s) => !s.source && !s.origin) && (
+                <>
+                  {data.credit} Numbers without a source are the newest release it has logged, and sites carrying
+                  unofficial translations are often further ahead.
+                </>
+              )}
+            </p>
+          )}
+          {data?.releaseTasks !== undefined && (
+            <label className="meta">
+              <input
+                type="checkbox"
+                checked={data.releaseTasks}
+                disabled={savingReleaseTasks}
+                onChange={async (e) => {
+                  setSavingReleaseTasks(true);
+                  try {
+                    await manga.setReleaseTasks(e.target.checked);
+                    onChanged();
+                  } finally {
+                    setSavingReleaseTasks(false);
+                  }
+                }}
+              />{' '}
+              Also add each new chapter to Tasks, so it sits on the Dashboard until you tick it off.
+            </label>
+          )}
+          </div>
+          <p className="meta">
+            The same switches as in Settings → Notifications, which lists every kind the app sends. Off, new chapters
+            still show on the library with the NEW badge and the count.
+          </p>
+        </>
+      )}
 
-      {!setupFirst && sourceCard}
-      <FlareCard local={local} />
-      <TestSeriesCard local={local} />
+      {section === 'reading' && (
+        <>
+          <Incognito />
+          <ReadingLog />
+          {/*
+            Buttons rather than a slider, the same call the refresh rate and the
+            drawer breakpoint make: four named answers, where every position
+            between them is a worse version of a neighbour. Hidden entirely
+            against an older server, which would ignore the setting.
+          */}
+          {data?.readAheadChapters !== undefined && (
+            <div className="card">
+              <h3>Fetch ahead while reading</h3>
+              <div className="row wrap" style={{ gap: '.35rem', marginTop: 6 }}>
+                {[0, 1, 2, 3].slice(0, (data.maxReadAhead ?? 3) + 1).map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    className={data.readAheadChapters === n ? 'btn primary' : 'btn subtle'}
+                    disabled={savingAhead}
+                    onClick={async () => {
+                      setSavingAhead(true);
+                      try {
+                        await manga.setReadAhead(n);
+                        onChanged();
+                      } finally {
+                        setSavingAhead(false);
+                      }
+                    }}
+                  >
+                    {n === 0 ? 'Off' : n === 1 ? '1 chapter' : `${n} chapters`}
+                  </button>
+                ))}
+              </div>
+              <div className="meta" style={{ marginTop: 6 }}>
+                {data.readAheadChapters === 0
+                  ? 'Off — a chapter is only saved once you open it, so the next one loads from the source.'
+                  : 'The next ' +
+                    (data.readAheadChapters === 1 ? 'chapter is' : `${data.readAheadChapters} chapters are`) +
+                    ' downloaded while you read, so they open from ' +
+                    thePc() +
+                    '. Only while the source is already' +
+                    ' running — this never starts it — and the ten kept chapters still favour what you opened' +
+                    ' yourself.'}
+              </div>
+            </div>
+          )}
+          {/*
+            Shelves: made and named here, filled from each series' own menu.
+            Two places for one feature, and deliberately — naming a shelf is
+            something you do once and putting a series on one is something you do
+            while looking at that series, which is not this screen.
+          */}
+          {data?.libraries !== undefined && <Shelves libraries={data.libraries} onChanged={onChanged} />}
+
+          {/*
+            The Dashboard card. Here rather than on the Settings screen because
+            everything it decides is about *manga* — which series, in which order
+            — while Settings decides only whether the card is on the Dashboard at
+            all and where in the column it sits. The split is the same one the
+            live panel's scope draws, from the other side.
+          */}
+          {data?.shelfShow !== undefined && (
+            <div ref={shelfRef} className="card manga-shelf-settings">
+              <h3>On the Dashboard</h3>
+              <div className="meta">The "My shelf" card. Add it to the Dashboard in Settings first.</div>
+
+              <div className="row wrap" style={{ gap: '.35rem', marginTop: 6 }}>
+                {([
+                  { key: 'all', label: 'Everything' },
+                  { key: 'favourites', label: 'Favorites only' },
+                ] as const).map((option) => (
+                  <button
+                    key={option.key}
+                    type="button"
+                    className={data.shelfShow === option.key ? 'btn primary' : 'btn subtle'}
+                    disabled={savingShelf}
+                    onClick={async () => {
+                      setSavingShelf(true);
+                      try {
+                        await manga.setShelf({ show: option.key });
+                        onChanged();
+                      } finally {
+                        setSavingShelf(false);
+                      }
+                    }}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="row wrap" style={{ gap: '.35rem', marginTop: 6 }}>
+                {([
+                  { key: 'follow', label: 'Same as the Library tab' },
+                  { key: 'read', label: 'Last read' },
+                  { key: 'catchup', label: 'Most to catch up on' },
+                  { key: 'updated', label: 'Last updated' },
+                  { key: 'title', label: 'Title' },
+                  { key: 'added', label: 'Recently added' },
+                ] as const).map((option) => (
+                  <button
+                    key={option.key}
+                    type="button"
+                    className={data.shelfSort === option.key ? 'btn primary' : 'btn subtle'}
+                    disabled={savingShelf}
+                    onClick={async () => {
+                      setSavingShelf(true);
+                      try {
+                        await manga.setShelf({ sort: option.key });
+                        onChanged();
+                      } finally {
+                        setSavingShelf(false);
+                      }
+                    }}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+
+              {/*
+                Only while the order is pinned. In `follow` this box comes from
+                the Library tab along with the sort — the two are one control
+                there, and a second copy here that did nothing would be the lie
+                the disabled-slider case already argues against.
+              */}
+              {data.shelfSort !== 'follow' && (
+                <label className="meta" style={{ display: 'block', marginTop: 8 }}>
+                  <input
+                    type="checkbox"
+                    checked={data.shelfNewFirst !== false}
+                    disabled={savingShelf}
+                    onChange={async (e) => {
+                      setSavingShelf(true);
+                      try {
+                        await manga.setShelf({ newFirst: e.target.checked });
+                        onChanged();
+                      } finally {
+                        setSavingShelf(false);
+                      }
+                    }}
+                  />{' '}
+                  New chapters on top
+                </label>
+              )}
+              {data.shelfSort !== 'follow' && (
+                <label className="meta" style={{ display: 'block', marginTop: 4 }}>
+                  <input
+                    type="checkbox"
+                    checked={data.shelfFavFirst === true}
+                    disabled={savingShelf}
+                    onChange={async (e) => {
+                      setSavingShelf(true);
+                      try {
+                        await manga.setShelf({ favFirst: e.target.checked });
+                        onChanged();
+                      } finally {
+                        setSavingShelf(false);
+                      }
+                    }}
+                  />{' '}
+                  Favorites on top
+                </label>
+              )}
+
+              <div className="meta" style={{ marginTop: 6 }}>
+                {data.shelfSort === 'follow'
+                  ? 'The card is ordered however this device has the Library tab sorted, including its "New chapters on top" and "Favorites on top" boxes — change any of them there and the card follows. Both are per device, so your PC and phone can differ.'
+                  : 'A fixed order for the card, kept on the server, so every device shows it the same way. The Library tab keeps its own sort and its own boxes.'}
+              </div>
+            </div>
+          )}
+
+        </>
+      )}
+
+      {section === 'sources' && (
+        <>
+          {sourceCard}
+          {data?.autoSwitchSources !== undefined && (
+            <div className="card">
+              <h3>When a source fails</h3>
+                <label className="meta">
+                  <input
+                    type="checkbox"
+                    checked={data.autoSwitchSources}
+                    onChange={async (e) => {
+                      await manga.setAutoSwitch(e.target.checked);
+                      onChanged();
+                    }}
+                  />{' '}
+                  Switch a series to another source when its source has failed for two days. It is switched only to a source
+                  with exactly the same title that really has chapters, preferring one that reaches as far as you have read;
+                  what you have read carries over, and its page says where it came from. Off, it stays until you change it.
+                </label>
+            </div>
+          )}
+          {/* Chapters on other sources: the chapter catalogue, its check and its mapping (`Catalogue.tsx`). */}
+          {data && <Catalogue series={data.series} onCompare={onCompare} />}
+          <FlareCard local={local} />
+          <TestSeriesCard local={local} />
+        </>
+      )}
     </div>
   );
 }

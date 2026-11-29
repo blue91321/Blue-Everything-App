@@ -71,11 +71,14 @@ import { chapterFolder, mendManifest, nextInQueue, pickEdition, type ArchiveMani
 import { mkdirSync as mkdirTmp, mkdtempSync, readdirSync as listTmp, rmSync as rmTmp, writeFileSync as writeTmp } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinTmp } from 'node:path';
-import { compress } from '../compress.js';
+import { compress, coverWidth, shrinkTo } from '../compress.js';
 import { movedPath } from '../page-path.js';
 import { sameChapterTwice } from '../../web/duplicate-pages.js';
 import { afterRefusal, aheadOf, aheadText, isNovel, isRefusal, triedRecently, DAY_MS, FRESH_FOR_MS, latestDue, mapVerdict, MIN_PAGES, recountDue, searchDue, worthTelling, type CopyCount } from '../../web/catalogue-rules.js';
 import { levelForSpeed, sampleSpeed, withQuality } from '../../web/quality.js';
+import { judgeOrder, type PageEdges } from '../../web/page-order.js';
+import { refusal as archiveRefusal, type ArchiveChapter } from '../archive.js';
+import { rankReplacements, siteKey, suggestExtensions, typicalPages } from '../../web/likely-sources.js';
 
 let failures = 0;
 function check(what: string, ok: boolean, detail = ''): void {
@@ -1282,15 +1285,16 @@ console.log('\na check that failed is asked again sooner\n');
   const reach = reachFor(760, screen);
   const spots = [0, 1, 2, 3, 4].map((i) => ({ at: i * 764, reach }));
   const max = 4 * 764 + 200;
-  check('the reach is a fifth of the page', Math.abs(reach - 152) < 0.01, String(reach));
-  check('stopped near a page, ahead of the way you were going: slid onto it', magnetTarget(spots, 764 - 100, max, 1) === 764);
+  check('the reach is a tenth of the page', Math.abs(reach - 76) < 0.01, String(reach));
+  check('stopped near a page, ahead of the way you were going: slid onto it', magnetTarget(spots, 764 - 60, max, 1) === 764);
+  check('a little further off: left alone', magnetTarget(spots, 764 - 100, max, 1) === null);
   check('stopped halfway between two: left alone', magnetTarget(spots, 764 + 382, max, 1) === null);
   check('already there: left alone', magnetTarget(spots, 765, max, 1) === null);
   // A mouse wheel notch is about 100px: pausing after one must not slide you back.
   check('one wheel notch past a page: not pulled back', magnetTarget(spots, 764 + 100, max, 1) === null);
-  check('a flick that overshot by a little: pulled back', magnetTarget(spots, 764 + 30, max, 1) === 764, String(BACK_SHARE));
-  check('the other way round, the same', magnetTarget(spots, 764 - 100, max, -1) === null && magnetTarget(spots, 764 + 100, max, -1) === 764);
-  check('nothing known about the way: the full reach both sides', magnetTarget(spots, 764 + 100, max, 0) === 764);
+  check('a wheel that overshot by a little: pulled back', magnetTarget(spots, 764 + 20, max, 1) === 764, String(BACK_SHARE));
+  check('the other way round, the same', magnetTarget(spots, 764 - 60, max, -1) === null && magnetTarget(spots, 764 + 60, max, -1) === 764);
+  check('nothing known about the way: the full reach both sides', magnetTarget(spots, 764 + 60, max, 0) === 764);
   check('a spot past the end is kept to what can be scrolled to', magnetTarget([{ at: 5000, reach: 400 }], max - 50, max, 1) === max);
   check('no pages: nothing', magnetTarget([], 100, max, 1) === null);
 
@@ -1325,15 +1329,17 @@ console.log('\na check that failed is asked again sooner\n');
   check('a short flick that would fall short reaches the next page: friction down', natural(0.8) < 764 && short.to === 764 && short.end === 764 && short.steady, `${short.to} in ${Math.round(short.ms)}ms`);
   check('  ...never faster than it was thrown: friction lowered, not sped up', short.slowing && short.fastest <= 0.8 + 1e-6, short.fastest.toFixed(3));
   check('  ...and it takes no longer than MAX_MS', short.ms <= MAX_MS, String(Math.round(short.ms)));
-  check('a flick too weak for the next page settles back on its own', settleTarget(stops, 40, 0.35, max) === 0);
-  check('let go slowly past halfway: on to the next', settleTarget(stops, 400, 0.05, max) === 764);
-  check('let go slowly short of halfway: back to the one it was on', settleTarget(stops, 300, 0.05, max) === 0);
+  check('a flick too weak for the next page is left to its own momentum, not pulled back', settleTarget(stops, 40, 0.35, max) === null);
+  check('let go slowly past halfway: left where it was put', settleTarget(stops, 400, 0.05, max) === null);
+  check('let go slowly short of halfway: left where it was put', settleTarget(stops, 300, 0.05, max) === null);
+  check('let go with the finger still: left where it was put', settleTarget(stops, 730, 0, max) === null);
+  check('a gentle flick with a page only just ahead: not stopped dead on it', settleTarget(stops, 740, 0.6, max) === null);
   check('a flick upwards goes back a page', settleTarget(stops, 764, -1, max) === 0);
   check('a flick lands ahead of where it was thrown from', settleTarget(stops, 770, 1, max) === 1528);
   check('a hard flick crosses pages and lands on the one nearest where it would have stopped', settleTarget(stops, 0, 6, max) === 3056, String(natural(6)));
-  const back = slide(800, -0.1)!;
-  check('a slow release settles from still and does not wobble', back.to === 764 && back.steady && back.end === 764);
-  check('already in the middle of a page: nowhere to go', settleTarget(stops, 764, 0, max) === 764);
+  const back = slide(800, -1)!;
+  check('a flick back up lands on the page behind, only ever slowing', back.to === 0 && back.steady && back.slowing && back.end === 0);
+  check('already in the middle of a page: nowhere to go', settleTarget(stops, 764, 0, max) === null);
   check('no pages: nothing to settle on', settleTarget([], 100, 1, max) === null);
 }
 
@@ -1856,6 +1862,16 @@ console.log('\nsmaller pictures');
   check('a GIF is left alone', (await compress({ body: png, type: 'image/gif' }, 'smallest')).body === png);
   check('full size is the picture itself', (await compress({ body: png, type: 'image/png' }, 'original')).body === png);
   check('something that is not a picture comes back as it was', (await compress({ body: Buffer.from('nope'), type: 'image/jpeg' }, 'smaller')).body.toString() === 'nope');
+
+  // Covers made at a tile's width, so the browser is not left to shrink a 1,000px cover sixfold (`shrinkTo`).
+  check('a tile asking for 153px is made a 160px cover', coverWidth(153) === 160 && coverWidth('300') === 320);
+  check('  ...and nothing asked, or more than the largest, is the cover as it is', coverWidth(undefined) === null && coverWidth('x') === null && coverWidth(5000) === null);
+  const bigCover = await sharp({ create: { width: 1000, height: 1430, channels: 3, background: '#a04060' } }).jpeg().toBuffer();
+  const tileCover = await shrinkTo({ body: bigCover, type: 'image/jpeg' }, 160);
+  const tileMeta = await sharp(tileCover.body).metadata();
+  check('a 1,000px cover is made 160px wide, as WebP', tileCover.type === 'image/webp' && tileMeta.width === 160 && tileMeta.height === 228, `${tileMeta.width}x${tileMeta.height} ${tileCover.type}`);
+  const smallCover = await sharp({ create: { width: 180, height: 257, channels: 3, background: '#a04060' } }).jpeg().toBuffer();
+  check('  ...and one hardly wider than asked is left as it is', (await shrinkTo({ body: smallCover, type: 'image/jpeg' }, 160)).body === smallCover);
 }
 
 /* ---- a page's address names its chapter's place in the list, which moves (page-path.ts, 2026-11-18) ---- */
@@ -1916,6 +1932,112 @@ console.log('\nthe chapter catalogue\n');
   check('the novel is not the comic', isNovel('Sovereign of the Infinite Clones [Novel]') && isNovel('Solo Leveling (Light Novel)') && isNovel('X (LN)') && isNovel('Web Novel Title'));
   check('  ...and a title that only has the letters in it is', !isNovel('Novelist Wanted') && !isNovel('Sovereign of the Infinite Clones') && !isNovel('Nov 5'));
   check('a series is searched for again after a month, a copy counted again after a week', searchDue(undefined, now) && !searchDue(now - 29 * DAY_MS, now) && searchDue(now - 30 * DAY_MS, now) && !recountDue(now - 6 * DAY_MS, now) && recountDue(now - 7 * DAY_MS, now));
+}
+
+/* ---- refused chapters: out of order, or a placeholder (2026-11-23) ---- */
+{
+  // A made-up strip: a picture 150 wide, its rows wandering, cut into slices.
+  let seed = 7;
+  const rand = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+  const picture = (rows: number) => {
+    const out: number[][] = [];
+    let row = Array.from({ length: 150 }, () => 40 + rand() * 170);
+    for (let r = 0; r < rows; r++) {
+      row = row.map((v) => Math.min(235, Math.max(10, v + (rand() - 0.5) * 6)));
+      out.push(row);
+    }
+    return out;
+  };
+  const slice = (rows: number[][], cuts: number): PageEdges[] => {
+    const size = Math.floor(rows.length / cuts);
+    return Array.from({ length: cuts }, (_, i) => ({ width: 900, top: rows[i * size]!, bottom: rows[i * size + size - 1]! }));
+  };
+  const strip = slice(picture(4000), 20);
+  const inOrder = judgeOrder(strip);
+  check('a strip in its own order is not refused', !inOrder.scrambled && inOrder.misplaced === 0, JSON.stringify(inOrder));
+  const shuffled = [...strip].sort((a, b) => (a.top[0]! * 7) % 13 - (b.top[0]! * 7) % 13);
+  const out = judgeOrder(shuffled);
+  check('  ...shuffled, it is', out.scrambled && out.misplaced >= 2, JSON.stringify(out));
+  // A printed manga: every page its own drawing to the edge, nothing carrying on.
+  const printed = Array.from({ length: 20 }, () => ({ width: 900, top: picture(1)[0]!, bottom: picture(1)[0]! }));
+  const book = judgeOrder(printed);
+  check('  ...a printed manga, whose pages never carry on, is not', !book.scrambled && book.broken >= 15, JSON.stringify(book));
+  // ...nor one where a page's foot happens to look like another page's head (2026-11-28: two near-black edges with a few flecks).
+  const chance = printed.map((p) => ({ ...p }));
+  chance[7] = { ...chance[7]!, bottom: chance[1]!.top.map((v) => v + 4) };
+  const once = judgeOrder(chance);
+  check('  ...nor a printed manga with one chance match', !once.scrambled && once.misplaced === 1, JSON.stringify(once));
+  const black = Array.from({ length: 12 }, () => ({ width: 900, top: new Array(150).fill(4), bottom: new Array(150).fill(4) }));
+  check('  ...nor one of black bleeds, which match anything', !judgeOrder(black).scrambled);
+  const paper = Array.from({ length: 12 }, () => ({ width: 900, top: new Array(150).fill(252), bottom: new Array(150).fill(252) }));
+  check('  ...nor one of white gutters, which say nothing', !judgeOrder(paper).scrambled && judgeOrder(paper).blank === 11);
+  check('  ...and two pages swapped are out of order too', judgeOrder([strip[0]!, strip[2]!, strip[1]!, ...strip.slice(3)]).scrambled);
+
+  // A single picture is refused only as a known placeholder: a group's own notice, posted twice, is kept.
+  const dir = mkdtempSync(joinTmp(tmpdir(), 'manga-refuse-'));
+  try {
+    const sign = Buffer.from('a notice the group posted twice');
+    const chapterOf = (n: number, body: Buffer): ArchiveChapter => {
+      const folder = chapterFolder(n);
+      mkdirTmp(joinTmp(dir, folder), { recursive: true });
+      writeTmp(joinTmp(dir, folder, '001.png'), body);
+      return { number: n, name: `Chapter ${n}`, chapterId: String(n), folder, pages: [{ path: `/p/${n}`, file: '001.png', type: 'image/png', bytes: body.length }], expected: 1, done: true, error: null, at: 0 };
+    };
+    chapterOf(1, sign);
+    const two = chapterOf(2, sign);
+    check('a one-page chapter that is not a known placeholder is kept, even posted twice', (await archiveRefusal(two, joinTmp(dir, two.folder), 'no-such-series')) === null);
+  } finally {
+    rmTmp(dir, { recursive: true, force: true });
+  }
+}
+
+/* ------------------------------------------------------------------ */
+console.log('\nthe sources that might have a series, and the copy that replaces one kept short\n');
+{
+  check('a group and its site are one key: Asura and Asura Scans', siteKey('Asura') === siteKey('Asura Scans'));
+  check('  ...and a language aside and a web address ending go', siteKey('Asura Scans (EN)') === 'asura' && siteKey('TopManhua.net') === 'topmanhua');
+  check('  ...a plural folds: Webtoon and Webtoons.com', siteKey('Webtoon') === siteKey('Webtoons.com'));
+  check('  ...a short name stays itself: QI and Qi Scans', siteKey('QI') === 'qi' && siteKey('Qi Scans') === 'qi');
+  check('  ...and a name inside another is not the same site', siteKey('Qi') !== siteKey('Qing Scans'));
+  const exts = [
+    { pkg: 'a', name: 'Asura Scans', installed: true },
+    { pkg: 'b', name: 'Lagoon Scans', installed: false },
+    { pkg: 'c', name: 'Thunder Scans', installed: false },
+    { pkg: 'd', name: 'MangaDex', installed: false },
+  ];
+  const got = suggestExtensions(exts, [
+    { name: 'Asura', why: 'Asura posts its chapters', weight: 2 },
+    { name: 'Thunder', why: 'Thunder posts its chapters', weight: 2 },
+    { name: 'Lagoon Scans (EN)', why: "Ann's server counted it on Lagoon Scans", weight: 3 },
+    { name: 'Lagoon', why: 'Lagoon posts its chapters', weight: 2 },
+    { name: 'Delta', why: 'Delta posts its chapters', weight: 2 },
+  ]);
+  check('only extensions not installed are suggested, the best evidence first', got.suggestions.map((x) => x.pkg).join() === 'b,c', JSON.stringify(got.suggestions));
+  check('  ...with every reason under it', got.suggestions[0]!.why.length === 2);
+  check('  ...the installed one said as asked already', got.installed.join() === 'Asura Scans');
+  check('  ...and a group with no extension said, not dropped', got.unmatched.join() === 'Delta', JSON.stringify(got.unmatched));
+  const webtoon = suggestExtensions(
+    [
+      { pkg: 'w', name: 'Webtoons.com', installed: true },
+      { pkg: 's', name: 'Webtoon Scan', installed: false },
+    ],
+    [{ name: 'Webtoon', why: 'Webtoon posts its chapters', weight: 2 }]
+  );
+  check('  ...and a name an installed extension answers is not suggested again under another', webtoon.suggestions.length === 0 && webtoon.unmatched.length === 0, JSON.stringify(webtoon));
+
+  const copies = [
+    { label: 'Atsumaru, QI', pages: 13, own: true },
+    { label: 'Atsumaru, Vortex', pages: 45, own: true },
+    { label: 'MangaFire', pages: 119, own: false },
+    { label: 'Atsumaru, Asura', pages: 22, own: true },
+    { label: 'Atsumaru, short', pages: 4, own: true },
+  ];
+  const ranked = rankReplacements(copies, 4, typicalPages([{ number: 102, pages: 21 }, { number: 103, pages: 20 }, { number: 104, pages: 4 }], 104));
+  check('a replacement has more pages than the copy kept', !ranked.some((r) => r.pages <= 4), JSON.stringify(ranked));
+  check("  ...and of those that look whole beside its neighbours, the series' own source first", ranked.map((r) => r.label).join() === 'Atsumaru, Vortex,Atsumaru, Asura,MangaFire,Atsumaru, QI', JSON.stringify(ranked.map((r) => r.label)));
+  check('  ...the neighbours being the usual count either side, not the chapter itself', typicalPages([{ number: 102, pages: 21 }, { number: 103, pages: 20 }, { number: 104, pages: 4 }], 104) === 20.5);
+  check("  ...with no neighbours to go by, every longer copy looks whole, so the series' own source still first", rankReplacements(copies, 4)[0]!.label === 'Atsumaru, Vortex');
+  check('  ...and nothing longer means nothing to replace it with', rankReplacements([{ label: 'x', pages: 4, own: true }], 4).length === 0);
 }
 
 process.exit(failures === 0 ? 0 : 1);

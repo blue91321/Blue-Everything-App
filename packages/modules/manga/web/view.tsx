@@ -19,6 +19,8 @@
  * same bar at every width without knowing the drawer exists.
  */
 import { useEffect, useRef, useState } from 'react';
+import { useDragScroll } from './drag-scroll';
+import { useReaderPrefs } from './reader-prefs';
 import { Editable } from '@app/ui-text';
 import { useNow } from '@app/clock';
 import { useAsync } from '@app/useAsync';
@@ -80,6 +82,8 @@ export default function MangaView({ search, focus, onFocused, local }: FeatureVi
   /** Opened with Continue, so the chapter list goes straight back into the reader. */
   const [continuing, setContinuing] = useState(false);
   const [managingExtensions, setManagingExtensions] = useState(false);
+  /** Manage extensions opened from the comparison, with the sources that might have this series first. Back returns to it. */
+  const [findingSources, setFindingSources] = useState<{ id: string; title: string } | null>(null);
   const [suwayomiOpen, setSuwayomiOpen] = useState(false);
   /**
    * Which series is being compared across sources, and where it was opened
@@ -229,7 +233,21 @@ export default function MangaView({ search, focus, onFocused, local }: FeatureVi
    * Notes uses it, since React keeps the state and CSS decides what is shown.
    */
   let overlay: React.ReactNode = null;
-  if (comparing) {
+  if (findingSources) {
+    overlay = (
+      <Extensions
+        local={local}
+        suggestFor={findingSources}
+        onClose={() => setFindingSources(null)}
+        onBrowse={(source) => {
+          setFindingSources(null);
+          setComparing(null);
+          setBrowsePick({ source, at: Date.now() });
+          goTab('browse');
+        }}
+      />
+    );
+  } else if (comparing) {
     const compared = data?.series.find((s) => s.id === comparing.id);
     if (compared) {
       const back = () => {
@@ -239,7 +257,12 @@ export default function MangaView({ search, focus, onFocused, local }: FeatureVi
       overlay = (
         <Compare
           series={compared}
+          onFindSources={() => {
+            setFindingSources({ id: compared.id, title: compared.title });
+            window.scrollTo(0, 0);
+          }}
           onClose={back}
+          onChanged={() => library.reload()}
           onLinked={() => {
             library.reload();
             back();
@@ -385,10 +408,15 @@ export default function MangaView({ search, focus, onFocused, local }: FeatureVi
 
   const title = TABS.find((t) => t.id === tab)!.label;
 
+  // Drag to scroll with a mouse, on these screens and the ones over them (`drag-scroll.ts`); the reader's own setting turns it off.
+  const screenRef = useRef<HTMLDivElement>(null);
+  const [readerPrefs] = useReaderPrefs();
+  useDragScroll(screenRef, readerPrefs.dragToScroll);
+
   return (
     <>
       {overlay}
-      <div className="manga-screen" hidden={overlay !== null}>
+      <div ref={screenRef} className="manga-screen" hidden={overlay !== null}>
         {/*
           * The ☰ is the app's own, fixed to this corner — the empty first cell
           * is its room. The search goes straight to Browse → Search, which asks

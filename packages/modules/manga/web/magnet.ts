@@ -16,6 +16,12 @@
  * behind the way you were going pulls only from very close (a flick that
  * overshot by a little), and the one ahead from the full reach.
  *
+ * **Only for a wheel or the scrollbar, and only a little** (2026-11-24). A
+ * finger or a mouse drag is never pulled, during or after: those land on a
+ * page by their friction alone (`settle.ts`), and a small adjustment made by
+ * hand stays where it was put. Reported as being "magnetted back" to the
+ * middle of the page. The reach went from a fifth of the page to a tenth.
+ *
  * No imports, so `manga-check` tests it directly.
  */
 
@@ -28,7 +34,7 @@ export interface MagnetSpot {
 }
 
 /** How near, as a share of the page's height (or the screen's, if smaller), before it pulls. */
-export const PULL_SHARE = 0.2;
+export const PULL_SHARE = 0.1;
 /** A page behind the way you were going pulls from this share of the reach. */
 export const BACK_SHARE = 0.3;
 /** Closer than this it is already there. */

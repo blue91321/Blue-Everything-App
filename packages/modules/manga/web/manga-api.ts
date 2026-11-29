@@ -50,6 +50,10 @@ export interface SeriesSummary {
   source: { adapter: string; sourceName: string; title: string; mangaId: string } | null;
   /** Your verdicts on sources that claimed to be ahead. Optional: an older server does not send them. */
   reviews?: SourceReview[];
+  /** Where it is read from first: the Local collection, or its source. Optional: an older server does not send it. */
+  primary?: 'kept' | 'source' | null;
+  /** Sources left out as backups. Optional: an older server does not send them. */
+  excludedSources?: string[];
   /** Where you are in it, on the library list. Optional for the same reason. */
   position?: ReadingPosition | null;
   /** The newest chapter as a number — the bar under each cover. The rest are for the grid's badge and sorting. */
@@ -408,6 +412,8 @@ export interface SourceChapter {
   read: boolean;
   /** The source it was read on, when that was recorded. */
   readOn?: string | null;
+  /** In a list read from the Local collection: whether this one is kept (else it is read from the source). */
+  kept?: boolean;
 }
 
 export interface ChapterList {
@@ -416,6 +422,8 @@ export interface ChapterList {
   /** The linked copy's id, to tell whether a saved place was measured on it. */
   mangaId?: string;
   position?: ReadingPosition | null;
+  /** `kept` when the list is the Local collection's, which is read from first (Source management). */
+  primary?: 'kept';
   chapters: SourceChapter[];
 }
 
@@ -644,7 +652,29 @@ export interface ArchiveProgress {
   fromElsewhere?: Array<{ sourceName: string; count: number }>;
   /** Parts (3.1) kept as the whole chapter they are in (3), from another source. */
   asWhole?: Array<{ number: number; whole: number; sourceName: string }>;
+  /** Flagged to be replaced by a better copy, and what the last look found. Absent from an older server. */
+  replacing?: Array<{ number: number; pages: number; note: string | null; tried: number | null }>;
+  /** Replaced in the last month. */
+  replaced?: Array<{ number: number; was: number; pages: number; by: string; at: number }>;
   keptFor?: string[];
+}
+
+/** A chapter in the Local collection, by number, as the reader asks about it. */
+export interface KeptChapter {
+  pages: number;
+  done: boolean;
+  replace: { at: number; note: string | null; tried: number | null } | null;
+  replaced: { at: number; was: number; by: string } | null;
+}
+
+/** Extensions that might have a series, from Manage extensions opened by the comparison. */
+export interface LikelySources {
+  title: string;
+  suggestions: Array<{ pkg: string; why: string[]; score: number }>;
+  /** Installed already, and named by the evidence: the comparison asked them. */
+  installed: string[];
+  /** Groups and sites named by the evidence that no extension answers to. */
+  unmatched: string[];
 }
 
 export interface ArchiveOverview {
@@ -653,7 +683,8 @@ export interface ArchiveOverview {
   working: { seriesId: string; number: number; name: string } | null;
   bytes: number;
   root: string;
-  disk?: { bytes: number; files: number };
+  /** What the last background measure found; null until the first has finished. */
+  disk?: { bytes: number; files: number } | null;
   /** A friend's copy: this is the host's store, which it reads and adds to but does not manage. */
   onHost?: boolean;
 }
@@ -679,8 +710,6 @@ export const manga = {
     call<SeriesSummary>('/api/manga', { method: 'POST', body: JSON.stringify(candidate) }),
   remove: (id: string) => call<{ ok: true }>(`/api/manga/${id}`, { method: 'DELETE' }),
   checkNow: () => call<SweepResult>('/api/manga/check', { method: 'POST' }),
-  setReleaseNudges: (on: boolean) =>
-    call<{ releaseNudges: boolean }>('/api/manga/release-nudges', { method: 'PUT', body: JSON.stringify({ on }) }),
   setReleaseScope: (scope: { favourites: boolean; shelves: string[] } | null) =>
     call<{ releaseNudgesFor: { favourites: boolean; shelves: string[] } | null }>('/api/manga/release-nudges/scope', {
       method: 'PUT',
@@ -785,6 +814,13 @@ export const manga = {
         { method: 'DELETE' }
       ),
     run: () => call<ArchiveOverview>('/api/manga/archive/run', { method: 'POST' }),
+    /** A kept chapter by number; `kept` is null when it is not in the Local collection. */
+    chapter: (id: string, number: number) => call<{ kept: KeptChapter | null }>(`/api/manga/${id}/kept/chapter?number=${encodeURIComponent(String(number))}`),
+    /** Replace a kept chapter with a better copy: the one given (`from`), or one the PC finds. */
+    replace: (id: string, number: number, from?: { sourceName: string; chapterId: string }) =>
+      call<{ kept: KeptChapter | null }>(`/api/manga/${id}/kept/replace`, { method: 'POST', body: JSON.stringify({ number, ...(from ? { from } : {}) }) }),
+    unreplace: (id: string, number: number) =>
+      call<{ kept: KeptChapter | null }>(`/api/manga/${id}/kept/replace?number=${encodeURIComponent(String(number))}`, { method: 'DELETE' }),
   },
 
   ignored: {
@@ -843,11 +879,18 @@ export const manga = {
       ),
     check: (id: string, chapterId: string) =>
       call<PageCheck>(`/api/manga/${id}/source/check?chapterId=${encodeURIComponent(chapterId)}`),
-    link: (id: string, match: Pick<SourceMatch, 'id' | 'title' | 'sourceName'>) =>
+    /** `primary`: chosen as the primary on Source management, so it is read from first. */
+    link: (id: string, match: Pick<SourceMatch, 'id' | 'title' | 'sourceName'>, primary = false) =>
       call<SeriesSummary>(`/api/manga/${id}/source`, {
         method: 'PUT',
-        body: JSON.stringify({ mangaId: match.id, title: match.title, sourceName: match.sourceName }),
+        body: JSON.stringify({ mangaId: match.id, title: match.title, sourceName: match.sourceName, ...(primary ? { primary: true } : {}) }),
       }),
+    /** Read from the Local collection first, or from the linked source. */
+    setPrimary: (id: string, primary: 'kept' | 'source') =>
+      call<SeriesSummary>(`/api/manga/${id}/primary`, { method: 'PUT', body: JSON.stringify({ primary }) }),
+    /** Leave a source out as a backup for this series, or put it back. */
+    exclude: (id: string, sourceName: string, excluded: boolean) =>
+      call<SeriesSummary>(`/api/manga/${id}/excluded-sources`, { method: 'PUT', body: JSON.stringify({ sourceName, excluded }) }),
     /** `verdict: null` takes a review back. */
     review: (id: string, key: string, upTo: number, verdict: 'real' | 'fake' | null) =>
       call<{ reviews: SourceReview[] }>(`/api/manga/${id}/review`, {
@@ -944,6 +987,7 @@ export const manga = {
 
   extensions: {
     list: (refresh = false) => call<ExtensionList>(`/api/manga/extensions${refresh ? '?refresh=1' : ''}`),
+    likely: (seriesId: string) => call<LikelySources>(`/api/manga/${seriesId}/likely-sources`),
     install: (pkg: string, install = true) =>
       call<{ extensions: SourceExtension[] }>(`/api/manga/extensions/${encodeURIComponent(pkg)}`, {
         method: 'PUT',
@@ -980,7 +1024,10 @@ export const manga = {
      * A saved chapter's pages come from this device — no request, no Suwayomi,
      * no PC needed. Otherwise the server is asked.
      */
-    pages: async (id: string, chapterId: string): Promise<{ pages: string[]; readAhead?: number; pageMargins?: 'inner' | 'outer' | null; saved?: true }> => {
+    pages: async (
+      id: string,
+      chapterId: string
+    ): Promise<{ pages: string[]; readAhead?: number; pageMargins?: 'inner' | 'outer' | null; saved?: true; refused?: string | null; checkOrder?: boolean }> => {
       const saved = await savedPages(id, chapterId);
       if (saved) return { pages: saved, saved: true };
       // Fetched while the chapter before it was read: see `holdNext`.
@@ -990,8 +1037,16 @@ export const manga = {
         const list = await held.list.catch(() => null);
         if (list) return list;
       }
-      return call<{ pages: string[]; readAhead?: number; pageMargins?: 'inner' | 'outer' | null }>(`/api/manga/${id}/chapters/${chapterId}/pages`);
+      return call<{ pages: string[]; readAhead?: number; pageMargins?: 'inner' | 'outer' | null; refused?: string | null; checkOrder?: boolean }>(
+        `/api/manga/${id}/chapters/${chapterId}/pages`
+      );
     },
+    /**
+     * Whether the chapter's pages are in their own order, asked once every page
+     * is in: the PC waits for its own copy of the chapter to fill, then looks.
+     * `refused` is why not, or null. See the route.
+     */
+    order: (id: string, chapterId: string) => call<{ refused: string | null }>(`/api/manga/${id}/chapters/${chapterId}/order`),
     /**
      * "Wrong pages? Fetch this chapter again": every copy of the chapter is let
      * go of, on this device (saved, held ahead) and on the PC (its reading cache
@@ -1006,6 +1061,12 @@ export const manga = {
         { method: 'POST' }
       );
     },
+    /**
+     * Stop (false) or start again (true) checking this series' chapters for
+     * pages out of order, for a series the check is wrong about. See the route.
+     */
+    setOrderCheck: (id: string, check: boolean) =>
+      call<{ checkOrder: boolean }>(`/api/manga/${id}/order-check`, { method: 'PUT', body: JSON.stringify({ check }) }),
     /** Which edge this series keeps its margins on, learned in the reader — see `MarginSide` in `page-layout.ts`. */
     setPageMargins: (id: string, side: 'inner' | 'outer' | null) =>
       call<{ pageMargins: 'inner' | 'outer' | null }>(`/api/manga/${id}/page-margins`, { method: 'PUT', body: JSON.stringify({ side }) }),
@@ -1172,6 +1233,15 @@ const covers = new Map<string, Promise<string>>();
  * `path` is always built by the server — a library row's `coverPath` or a search
  * candidate's — so the browser never assembles one from a URL it took apart.
  */
+/**
+ * A cover saved on this device, at the asked-for width or else as it is: a
+ * downloaded chapter saves its series' cover by the plain path, and a tile asks
+ * for its own width (`sizedCoverPath`), so offline the plain one stands in.
+ */
+async function savedCover(path: string): Promise<Response | undefined> {
+  return (await cachedResponse(path)) ?? (await cachedResponse(path.replace(/[?&]w=\d+$/, '')));
+}
+
 export function coverFor(path: string): Promise<string> {
   const known = covers.get(path);
   if (known) return known;
@@ -1183,11 +1253,11 @@ export function coverFor(path: string): Promise<string> {
      * are hundreds of pictures of things you do not follow, and keeping them
      * would fill the phone for nothing.
      */
-    if (/^\/api\/manga\/[^/]+\/cover$/.test(path)) {
+    if (/^\/api\/manga\/[^/?]+\/cover(\?w=\d+)?$/.test(path)) {
       try {
         return URL.createObjectURL(await keptBlob(path, getToken()));
       } catch (error) {
-        const saved = await cachedResponse(path);
+        const saved = await savedCover(path);
         if (saved) return URL.createObjectURL(await saved.blob());
         throw error;
       }
@@ -1199,7 +1269,7 @@ export function coverFor(path: string): Promise<string> {
       });
     } catch (error) {
       // Offline: the cover saved with a downloaded chapter, if there is one.
-      const saved = await cachedResponse(path);
+      const saved = await savedCover(path);
       if (saved) return URL.createObjectURL(await saved.blob());
       throw error;
     }

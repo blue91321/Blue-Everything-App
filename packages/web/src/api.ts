@@ -10,6 +10,7 @@
  * Tailscale with no configuration.
  */
 
+import { attachToPress } from './press-feedback';
 import {
   configureOffline,
   connectivity,
@@ -166,7 +167,27 @@ export function habitImageUrl(id: string, version: number): Promise<string> {
  */
 const inFlight = new Map<string, Promise<unknown>>();
 
+/** One kind of notification, as `server/src/nudge-kinds.ts` reports it. */
+export interface NudgeKindReport {
+  id: string;
+  label: string;
+  about: string;
+  group: string;
+  on: boolean;
+  /** Raised in the last seven days. */
+  raised: number;
+  /** Of those, shown on the PC or sent to the phone. */
+  shown: number;
+  /** Waiting for a good moment now. */
+  waiting: number;
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  // The button that started it, if one did, pulses until it is answered (`press-feedback.ts`).
+  return attachToPress(requestNow<T>(path, init));
+}
+
+async function requestNow<T>(path: string, init: RequestInit = {}): Promise<T> {
   const method = init.method ?? 'GET';
 
   if (method === 'GET') {
@@ -360,7 +381,11 @@ export function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> 
  * fails if it cannot, so a secret never reaches the outbox or the read cache
  * by any path, which GitHub's code scanning asked for in this form.
  */
-export async function apiSecretRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+export function apiSecretRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  return attachToPress(secretNow<T>(path, init));
+}
+
+async function secretNow<T>(path: string, init: RequestInit = {}): Promise<T> {
   const method = init.method ?? 'GET';
   const body = init.body ?? (method === 'GET' ? undefined : '{}');
   let response: Response;
@@ -761,6 +786,7 @@ export const api = {
       // side speaks SQLite, and they are deliberately different types.
       drawerDocked?: boolean;
       gameDetectionEnabled?: boolean;
+      noticeActivity?: boolean;
       interruptDuringGames?: boolean;
       voiceRetrySeconds?: number;
       overlayPlacement?: string;
@@ -911,6 +937,13 @@ export const api = {
       post<Nudge>('/api/nudges', payload),
     snooze: (id: string, minutes: number) => post(`/api/nudges/${id}/snooze`, { minutes }),
     dismiss: (id: string) => post(`/api/nudges/${id}/dismiss`),
+    /** Every kind of notification, with its week and its switch (Settings → Notifications). */
+    kinds: () => request<{ kinds: NudgeKindReport[] }>('/api/notifications'),
+    setKind: (id: string, on: boolean) =>
+      request<{ kinds: NudgeKindReport[] }>(`/api/notifications/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ on }),
+      }),
   },
 
   time: {

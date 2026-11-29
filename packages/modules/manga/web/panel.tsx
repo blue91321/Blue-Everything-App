@@ -106,7 +106,7 @@ function ShelfPanel() {
   if (list.length === 0) {
     return (
       <div className="empty">
-        Nothing starred yet — open a series and choose <em>Add to favourites</em>.{' '}
+        Nothing starred yet — open a series and choose <em>Add to favorites</em>.{' '}
         <button className="btn subtle" onClick={() => goTo('manga')}>
           Open Manga
         </button>

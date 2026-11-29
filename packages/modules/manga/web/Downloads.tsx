@@ -33,7 +33,9 @@ import {
   cancelWaiting,
   moveToFront,
   offlineSupported,
+  readSaved,
   removeChapter,
+  removeRead,
   removeSeries,
   retryAll,
   retryDownload,
@@ -233,7 +235,10 @@ export function Downloads({ onRead, onBrowseKept }: { onRead: (seriesId: string)
       <SavingCard jobs={jobs} recent={recent} progress={progress} offline={net.offline} />
 
       <div className="card">
-        <h3>Saved{all.length > 0 ? ` (${all.length})` : ''}</h3>
+        <div className="row between">
+          <h3>Saved{all.length > 0 ? ` (${all.length})` : ''}</h3>
+          <RemoveAllRead series={all} />
+        </div>
         {manifest && all.length === 0 && (
           <p className="empty">
             Nothing saved yet. Open a series from Library and press Read while you wait, ⬇ on a chapter, or Next 5,{' '}
@@ -247,6 +252,35 @@ export function Downloads({ onRead, onBrowseKept }: { onRead: (seriesId: string)
 
       {onThePc}
     </div>
+  );
+}
+
+/**
+ * Every read chapter saved on this device, removed in one go. This device
+ * only: the Local collection on the PC is a different store and is not touched,
+ * which the confirmation says, since both live on this tab.
+ */
+function RemoveAllRead({ series }: { series: SavedSeries[] }) {
+  const [busy, setBusy] = useState(false);
+  const read = series.flatMap(readSaved);
+  if (read.length === 0) return null;
+  const bytes = read.reduce((sum, c) => sum + c.bytes, 0);
+  const across = series.filter((s) => readSaved(s).length > 0).length;
+
+  return (
+    <button
+      className="btn"
+      disabled={busy}
+      onClick={() => {
+        const what = `${read.length} read chapter${read.length === 1 ? '' : 's'}`;
+        const from = across === 1 ? '1 series' : `${across} series`;
+        if (!confirm(`Remove ${what} (${sizeText(bytes)}) from this device, across ${from}?\n\nThe Local collection on the PC is not touched.`)) return;
+        setBusy(true);
+        void removeRead().finally(() => setBusy(false));
+      }}
+    >
+      {busy ? 'Removing…' : `Remove all read (${read.length} · ${sizeText(bytes)})`}
+    </button>
   );
 }
 
@@ -275,9 +309,9 @@ function OnThePc({ onBrowseKept }: { onBrowseKept: () => void }) {
 function SavedSeriesRow({ series, onRead }: { series: SavedSeries; onRead: (seriesId: string) => void }) {
   const chapters = Object.values(series.chapters).sort((a, b) => b.number - a.number);
   const read = new Set(series.readChapters);
-  const readSaved = chapters.filter((c) => read.has(c.number));
+  const readHere = readSaved(series);
   const bytes = chapters.reduce((sum, c) => sum + c.bytes, 0);
-  const readBytes = readSaved.reduce((sum, c) => sum + c.bytes, 0);
+  const readBytes = readHere.reduce((sum, c) => sum + c.bytes, 0);
 
   return (
     <details className="manga-download-series">
@@ -287,7 +321,7 @@ function SavedSeriesRow({ series, onRead }: { series: SavedSeries; onRead: (seri
           <span className="title truncate">{series.title}</span>
           <span className="meta">
             {chapters.length} chapter{chapters.length === 1 ? '' : 's'} · {sizeText(bytes)}
-            {readSaved.length > 0 ? ` · ${readSaved.length} already read` : ''} · {series.sourceName}
+            {readHere.length > 0 ? ` · ${readHere.length} already read` : ''} · {series.sourceName}
           </span>
         </span>
       </summary>
@@ -296,14 +330,12 @@ function SavedSeriesRow({ series, onRead }: { series: SavedSeries; onRead: (seri
         <button className="btn primary" onClick={() => onRead(series.seriesId)}>
           Open
         </button>
-        {readSaved.length > 0 && (
+        {readHere.length > 0 && (
           <button
             className="btn"
-            onClick={() => {
-              for (const c of readSaved) void removeChapter(series.seriesId, c.chapterId);
-            }}
+            onClick={() => void removeRead(series.seriesId)}
           >
-            Remove the {readSaved.length} read ({sizeText(readBytes)})
+            Remove the {readHere.length} read ({sizeText(readBytes)})
           </button>
         )}
         <button

@@ -101,6 +101,47 @@ export async function compress(picture: Picture, level: Quality): Promise<Pictur
   }
 }
 
+/**
+ * The widths a cover is made at (2026-11-28): a library tile asks for the
+ * smallest that covers its own width times the screen's pixel ratio.
+ *
+ * Asked for as the library being "really bad" with pixelation on the PC.
+ * Covers are kept as their sites send them, many 700 to 1,050px wide, and a
+ * tile is about 150px: Chrome shrinks a picture to a sixth of its size with a
+ * cheap filter, which leaves it jagged, and 110% zoom helped only because the
+ * shrink was smaller. libvips' Lanczos filter makes the small copy properly,
+ * and the browser then has next to nothing left to do.
+ */
+export const COVER_WIDTHS = [96, 160, 240, 320, 480, 640] as const;
+
+/** The width to make for an asked-for `w`: the smallest that covers it, or null for the cover as it is. */
+export function coverWidth(asked: unknown): number | null {
+  const w = Number(asked);
+  if (!Number.isFinite(w) || w <= 0) return null;
+  return COVER_WIDTHS.find((c) => c >= w) ?? null;
+}
+
+/**
+ * A picture shrunk to `width` pixels wide (Lanczos, sharp's default), as WebP.
+ * The picture itself when it is not much wider than that (a fifth either way
+ * is nothing a browser makes jagged), is a GIF, or cannot be read.
+ */
+export async function shrinkTo(picture: Picture, width: number): Promise<Picture> {
+  if (/gif/i.test(picture.type)) return picture;
+  const sharp = await load();
+  if (!sharp) return picture;
+  try {
+    return await slot(async () => {
+      const meta = await sharp(picture.body, { limitInputPixels: false }).metadata();
+      if (!meta.width || meta.width <= width * 1.2) return picture;
+      const body = await sharp(picture.body, { limitInputPixels: false }).resize({ width, withoutEnlargement: true }).webp({ quality: 85, effort: 4 }).toBuffer();
+      return { body, type: 'image/webp' };
+    });
+  } catch {
+    return picture;
+  }
+}
+
 /*
  * Copies already made, for reading: a page is asked for again on a revisit, by
  * a second device, or by the reader after the background fetch, and making it

@@ -68,18 +68,22 @@
 import {
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
 } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
+import { readdir, stat } from 'node:fs/promises';
+import type { Dirent } from 'node:fs';
 import { dataDir, nameFor, writeFileAtomic } from '@everything/server/module-api';
-import { read } from './library.js';
+import { read, trustsOrder } from './library.js';
 import { sharedPage } from './page-fetch.js';
 import { cachedPageAnywhere } from './page-cache.js';
 import { sameChapterTwice } from '../web/duplicate-pages.js';
 import { compress } from './compress.js';
+import { SCRAMBLED_MESSAGE, chapterOrder, placeholderMessage, placeholderOf } from './page-order.js';
+import { rankReplacements, typicalPages, type Candidate } from '../web/likely-sources.js';
 
 /** Where an archive goes when nothing else has been chosen. */
 export const DEFAULT_ARCHIVE_ROOT = join(dataDir, 'manga-archive');
@@ -173,6 +177,28 @@ export interface ArchiveChapter {
    * so the reader asks the source by the chapter's id instead.
    */
   refetch?: boolean;
+  /**
+   * Why its pages are refused (2026-11-23): out of order, or a site's
+   * placeholder picture in place of the chapter (`refusal`). The files stay,
+   * as with `refetch`, but are never served, and the chapter is looked for on
+   * another source. Cleared when it is kept whole and in order.
+   */
+  refused?: string;
+  /** Looked at by `reviewKept` or as it was kept, so it is not decoded again at every start. */
+  reviewed?: boolean;
+  /**
+   * Flagged by hand as cut short or otherwise wrong, to be replaced by a
+   * better copy (2026-11-26, `flagReplacement`). **The copy here is still
+   * served meanwhile**, since it may be all there is. The worker looks for a
+   * copy with more pages: the series' own source again (its other editions of
+   * the number too), your other sources, and linked servers' Local
+   * collections (`replaceChapter`). `from` is a copy picked by hand, taken
+   * as it is. `tried` and `note` say what the last look found; the sweep
+   * looks again a day later, until it is replaced or unflagged.
+   */
+  replace?: { at: number; from?: ElsewhereChapter; tried?: number; note?: string | null };
+  /** Replaced by `replaceChapter`: when, how many pages it had, and from where the new copy came. */
+  replaced?: { at: number; was: number; by: string };
 }
 
 export interface PeerCopyOf {
@@ -189,11 +215,16 @@ export interface PeerCopyOf {
 export const peerCopyId = (linkId: string, mangaId: string) => `peer-${linkId}-${mangaId}`;
 const isPeerCopy = (seriesId: string) => seriesId.startsWith('peer-');
 
-/** Where a chapter was saved from instead. `whole`: the whole chapter that a part (3.1) is in (3). */
+/**
+ * Where a chapter was saved from instead. `whole`: the whole chapter that a
+ * part (3.1) is in (3). `peer`: a linked server's Local collection, whose
+ * Suwayomi `chapterId` is, rather than a source here.
+ */
 export interface ElsewhereChapter {
   sourceName: string;
   chapterId: string;
   whole?: number;
+  peer?: PeerCopyOf;
 }
 
 export interface ArchiveManifest {
@@ -223,6 +254,8 @@ export interface QueueItem {
   error: string | null;
   /** Fetched from another source's chapter instead: see `ArchiveChapter.from`. */
   from?: ElsewhereChapter;
+  /** Look for a better copy to replace the one kept: see `ArchiveChapter.replace`. */
+  replace?: true;
 }
 
 export interface ArchiveIndexEntry {
@@ -445,8 +478,39 @@ export function keptChapters(mangaId: string): Array<{ chapterId: string; number
   const manifest = folder ? readManifest(folder) : null;
   if (!manifest?.source) return null;
   return manifest.chapters
-    .filter((c) => c.done && !c.refetch)
+    .filter((c) => c.done && !c.refetch && !c.refused)
     .map((c) => ({ chapterId: c.chapterId, number: c.number, name: c.name, pages: c.pages.length }));
+}
+
+/**
+ * Every chapter a kept series' manifest lists, done or not, for a series read
+ * from the Local collection first (`Series.primary`): what is done is read from
+ * here, and a new chapter not kept yet is read from the source by its id, as
+ * before. Null when the series is not kept.
+ */
+export function keptChapterList(
+  seriesId: string,
+  mangaId?: string | null
+): Array<{ chapterId: string; number: number; name: string; done: boolean }> | null {
+  const folder = folderOf(seriesId, mangaId);
+  const manifest = folder ? readManifest(folder) : null;
+  if (!manifest) return null;
+  return manifest.chapters.map((c) => ({
+    chapterId: c.chapterId,
+    number: c.number,
+    name: c.name,
+    done: c.done && !c.refetch && !c.refused,
+  }));
+}
+
+/**
+ * Whether every chapter the source listed is in the Local collection: some, all
+ * done, none waiting and none failed. What switches a series to reading from it
+ * (`promoteFullyKept`).
+ */
+export function isFullyKept(seriesId: string, mangaId?: string | null): boolean {
+  const p = seriesProgress(seriesId, mangaId);
+  return p !== null && p.chapters > 0 && p.complete === p.chapters && p.queued === 0 && p.failed === 0;
 }
 
 /**
@@ -460,7 +524,7 @@ export function archivedPageList(seriesId: string, chapterId: string, mangaId?: 
   if (!folder) return null;
   // The edition kept, whichever of the source's entries for that number was opened.
   const chapter = readManifest(folder)?.chapters.find((c) => c.chapterId === chapterId || c.sameAs?.includes(chapterId));
-  if (!chapter || chapter.pages.length === 0 || chapter.refetch) return null;
+  if (!chapter || chapter.pages.length === 0 || chapter.refetch || chapter.refused) return null;
   return chapter.pages.map((p) => p.path);
 }
 
@@ -488,7 +552,7 @@ export function archivedPage(
 
   for (const chapter of manifest.chapters) {
     if (chapterId && chapter.chapterId !== chapterId && !chapter.sameAs?.includes(chapterId)) continue;
-    if (chapter.refetch) continue;
+    if (chapter.refetch || chapter.refused) continue;
     const page = chapter.pages.find((p) => p.path === path);
     if (!page) continue;
     const file = join(archiveRoot(), folder, chapter.folder, page.file);
@@ -862,6 +926,10 @@ export interface SeriesProgress {
   fromElsewhere: Array<{ sourceName: string; count: number }>;
   /** Parts (3.1) saved as the whole chapter they are in (3), from another source. */
   asWhole: Array<{ number: number; whole: number; sourceName: string }>;
+  /** Flagged to be replaced by a better copy, and what the last look found. */
+  replacing: Array<{ number: number; pages: number; note: string | null; tried: number | null }>;
+  /** Replaced in the last month: from how many pages to how many, and from where. */
+  replaced: Array<{ number: number; was: number; pages: number; by: string; at: number }>;
 }
 
 /** `asking` is who is looking: `you` on the host, or the copy asking it. */
@@ -900,6 +968,14 @@ export function seriesProgress(seriesId: string, mangaId?: string | null, asking
     ),
     asWhole: chapters.flatMap((c) =>
       c.from?.whole !== undefined ? [{ number: c.number, whole: c.from.whole, sourceName: c.from.sourceName }] : []
+    ),
+    replacing: chapters.flatMap((c) =>
+      c.replace ? [{ number: c.number, pages: c.pages.length, note: c.replace.note ?? null, tried: c.replace.tried ?? null }] : []
+    ),
+    replaced: chapters.flatMap((c) =>
+      c.replaced && Date.now() - c.replaced.at < 30 * DAY_MS
+        ? [{ number: c.number, was: c.replaced.was, pages: c.pages.length, by: c.replaced.by, at: c.replaced.at }]
+        : []
     ),
   };
 }
@@ -981,6 +1057,25 @@ export interface ArchiveTools {
     pages: (of: PeerCopyOf, chapterId: string) => Promise<string[]>;
     page: (of: PeerCopyOf, chapterId: string, path: string) => Promise<{ body: Buffer; type: string }>;
   };
+  /**
+   * Every copy of a kept chapter that could replace it (`replaceChapter`): the
+   * series' own source's editions of that number, other sources, linked
+   * servers' collections. Each with its page list, so it can be ranked by
+   * pages; `kept` is how many the kept copy has, so a linked server's copy is
+   * only asked for its list when it has more.
+   */
+  replacements?: (
+    series: { seriesId: string; title: string; source: ArchiveManifest['source'] },
+    chapter: { number: number; chapterId: string; sameAs: string[] },
+    kept: number
+  ) => Promise<Replacement[]>;
+}
+
+/** A copy that could replace a kept chapter. `edition`: the series' own source's other entry for the number. */
+export interface Replacement extends Candidate {
+  from: ElsewhereChapter;
+  paths: string[];
+  edition?: string;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -1017,12 +1112,26 @@ export async function runQueue(tools: ArchiveTools): Promise<void> {
 
       working = next;
       lastServed.set(next.seriesId, Date.now());
+      if (next.replace) {
+        // Never a failure of the chapter: the copy kept stands whatever happens here.
+        try {
+          await replaceChapter(url ?? '', next, tools);
+        } catch (error) {
+          console.warn('manga archive: replacing a chapter failed', error);
+        } finally {
+          dequeue(next);
+          working = null;
+        }
+        await sleep(CHAPTER_PAUSE_MS);
+        continue;
+      }
       try {
         await fetchChapter(url ?? '', next, tools);
         dequeue(next);
       } catch (error) {
         const message = error instanceof Error ? error.message : 'could not fetch the chapter';
-        const gaveUp = noteFailure(next, message);
+        // Asking the same source again gets the same pages: straight to another source.
+        const gaveUp = noteFailure(next, message, error instanceof RefusedChapter);
         if (gaveUp && !next.from && !fromPeer && tools.elsewhere) await tryElsewhere(next, tools);
       } finally {
         working = null;
@@ -1049,7 +1158,7 @@ function dequeue(item: QueueItem): void {
  * reason**, which is the difference between an archive that knows it has a hole
  * and one that quietly pretends it does not.
  */
-function noteFailure(item: QueueItem, full: string): boolean {
+function noteFailure(item: QueueItem, full: string, final = false): boolean {
   // Suwayomi's errors carry the whole Java stack; the first line is the reason.
   const first = full.split(/\r?\n/)[0]!.trim().slice(0, 300);
   const message = item.from ? `${item.from.sourceName}: ${first}` : first;
@@ -1059,7 +1168,7 @@ function noteFailure(item: QueueItem, full: string): boolean {
   if (waiting) {
     waiting.tries += 1;
     waiting.error = message;
-    if (waiting.tries >= MAX_TRIES) {
+    if (waiting.tries >= MAX_TRIES || final) {
       index.queue = index.queue.filter((q) => q !== waiting);
       gaveUp = true;
     } else {
@@ -1120,9 +1229,11 @@ async function fetchChapter(baseUrl: string, item: QueueItem, tools: ArchiveTool
   const folder = folderOf(item.seriesId);
   if (!folder) return; // Stopped while it was queued; nothing to do.
 
-  const peer = readManifest(folder)?.peer ?? null;
+  // A copy from a linked server, the whole series or (`from.peer`) this one chapter.
+  const peer = readManifest(folder)?.peer ?? item.from?.peer ?? null;
+  const peerChapter = item.from?.peer ? item.from.chapterId : item.chapterId;
   if (peer && !tools.peer) return;
-  const paths = peer ? await tools.peer!.pages(peer, item.chapterId) : await tools.pages(item.from?.chapterId ?? item.chapterId);
+  const paths = peer ? await tools.peer!.pages(peer, peerChapter) : await tools.pages(item.from?.chapterId ?? item.chapterId);
   if (paths.length === 0) throw new Error(peer ? `${peer.name}'s server listed no pages for this chapter` : 'the source listed no pages for this chapter');
 
   const manifest = readManifest(folder);
@@ -1177,7 +1288,7 @@ async function fetchChapter(baseUrl: string, item: QueueItem, tools: ArchiveTool
      * smaller is kept as it came.
      */
     const { body, type } = await compress(
-      fromCache ?? (peer ? await tools.peer!.page(peer, item.chapterId, path) : await sharedPage(`${baseUrl}${path}`)),
+      fromCache ?? (peer ? await tools.peer!.page(peer, peerChapter, path) : await sharedPage(`${baseUrl}${path}`)),
       read().archiveQuality
     );
 
@@ -1206,10 +1317,104 @@ async function fetchChapter(baseUrl: string, item: QueueItem, tools: ArchiveTool
   chapter.done = chapter.pages.length >= paths.length;
   chapter.error = chapter.done ? null : 'some pages are still missing';
   chapter.at = Date.now();
-  if (chapter.done) delete chapter.refetch;
+  if (chapter.done) {
+    /*
+     * Whole, but is it the chapter? A site's placeholder, or its pages out of
+     * order (`refusal`), is refused rather than kept as done: its files stay,
+     * unserved, and the worker looks for it on another source.
+     */
+    const why = await refusal(chapter, dir, item.seriesId);
+    chapter.reviewed = true;
+    if (why) {
+      chapter.done = false;
+      chapter.refused = why;
+      chapter.error = why;
+      writeManifest(folder, manifest);
+      throw new RefusedChapter(why);
+    }
+    delete chapter.refused;
+    delete chapter.refetch;
+  }
   writeManifest(folder, manifest);
   // A chapter that came out the same as another is fetched again: see `mendDuplicates`.
   if (chapter.done) mendDuplicates(item.seriesId);
+}
+
+/** A chapter kept whole whose pages are not the chapter: straight to another source, not asked again. */
+export class RefusedChapter extends Error {}
+
+/**
+ * Why a chapter kept whole is not the chapter, or null when it is (2026-11-23).
+ *
+ * - **One picture that is a site's placeholder**, by fingerprint
+ *   (`placeholderOf`). Not "the same single picture as another chapter":
+ *   that was tried and caught an uploader's goodbye note Eleceed's source
+ *   posted twice, as 211.1 and 223.1, which then went to another source and
+ *   came back as whole chapters 211 and 223 over again.
+ * - **Pages out of order** (`chapterOrder`, `judgeOrder`): decodes every page
+ *   once, about a second a chapter, which is little beside fetching it. Not
+ *   for a series you said the check is wrong about (`Series.trustOrder`).
+ */
+export async function refusal(chapter: ArchiveChapter, dir: string, seriesId: string): Promise<string | null> {
+  const bytesOf = (file: string): Buffer | null => {
+    try {
+      return readFileSync(join(dir, file));
+    } catch {
+      return null;
+    }
+  };
+  if (chapter.pages.length === 1) {
+    const body = bytesOf(chapter.pages[0]!.file);
+    const site = body ? placeholderOf(body) : null;
+    return site ? placeholderMessage(site) : null;
+  }
+  if (trustsOrder(seriesId)) return null;
+  const verdict = await chapterOrder(chapter.pages.map((p) => () => bytesOf(p.file)));
+  return verdict?.scrambled ? SCRAMBLED_MESSAGE : null;
+}
+
+/** Kept from this day on, a chapter is looked at by `reviewKept`: the day before Atsumaru's shuffled chapters were first kept. */
+const REVIEW_SINCE = Date.parse('2026-11-19T00:00:00Z');
+
+/**
+ * Once at startup, in the background: chapters kept before chapters were
+ * checked as they were kept (`refusal`). Every one-page chapter, which is
+ * cheap, and every chapter kept since `REVIEW_SINCE`, which decodes it; once
+ * each (`reviewed`). One refused is queued again to be fetched afresh, over its
+ * own files, and goes from there to another source if the series' own still
+ * sends it broken. Returns the chapters refused.
+ */
+export async function reviewKept(): Promise<Array<{ series: string; chapter: number; why: string }>> {
+  const refused: Array<{ series: string; chapter: number; why: string }> = [];
+  for (const entry of readIndex().series) {
+    const before = readManifest(entry.folder);
+    if (!before || before.peer) continue;
+    for (const kept of before.chapters) {
+      if (!kept.done || kept.reviewed || kept.refused || kept.from) continue;
+      if (kept.pages.length !== 1 && kept.at < REVIEW_SINCE) continue;
+      const why = await refusal(kept, join(archiveRoot(), entry.folder, kept.folder), entry.seriesId);
+      // Read again after the await: the worker may have written meanwhile.
+      const manifest = readManifest(entry.folder);
+      const chapter = manifest?.chapters.find((c) => c.chapterId === kept.chapterId);
+      if (!manifest || !chapter || !chapter.done) continue;
+      chapter.reviewed = true;
+      if (why) {
+        chapter.done = false;
+        chapter.refused = why;
+        chapter.refetch = true;
+        chapter.error = why;
+        chapter.at = Date.now();
+        refused.push({ series: manifest.title, chapter: chapter.number, why });
+        const index = readIndex();
+        if (!index.queue.some((q) => q.seriesId === entry.seriesId && q.chapterId === chapter.chapterId)) {
+          index.queue.push({ seriesId: entry.seriesId, chapterId: chapter.chapterId, number: chapter.number, name: chapter.name, tries: 0, error: null });
+          writeIndex(index);
+        }
+      }
+      writeManifest(entry.folder, manifest);
+    }
+  }
+  return refused;
 }
 
 /** The same page of a chapter: the same page number, whatever position the path gave the chapter. */
@@ -1302,10 +1507,250 @@ export function refetchKeptChapter(seriesId: string, chapterId: string, mangaId?
   delete chapter.twiceAt;
   writeManifest(entry.folder, manifest);
   const waiting = index.queue.filter((q) => !(q.seriesId === entry.seriesId && q.chapterId === chapter.chapterId));
-  // To the front: somebody is waiting on it.
-  index.queue = [{ seriesId: entry.seriesId, chapterId: chapter.chapterId, number: chapter.number, name: chapter.name, tries: 0, error: null }, ...waiting];
+  // To the front: somebody is waiting on it. From where its pages came, if not the series' own source.
+  index.queue = [
+    { seriesId: entry.seriesId, chapterId: chapter.chapterId, number: chapter.number, name: chapter.name, tries: 0, error: null, ...(chapter.from ? { from: chapter.from } : {}) },
+    ...waiting,
+  ];
   writeIndex(index);
   return true;
+}
+
+/* ------------------------------------------------------------------ *
+ * Replacing a kept chapter by hand (2026-11-26)
+ * ------------------------------------------------------------------ */
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** A kept chapter by number, as the reader asks about it: how many pages, and whether it is waiting to be replaced. */
+export function keptChapterInfo(
+  seriesId: string,
+  number: number,
+  mangaId?: string | null
+): { pages: number; done: boolean; replace: { at: number; note: string | null; tried: number | null } | null; replaced: ArchiveChapter['replaced'] | null } | null {
+  const folder = folderOf(seriesId, mangaId);
+  const chapter = folder ? readManifest(folder)?.chapters.find((c) => c.number === number) : undefined;
+  if (!chapter) return null;
+  return {
+    pages: chapter.pages.length,
+    done: chapter.done,
+    replace: chapter.replace ? { at: chapter.replace.at, note: chapter.replace.note ?? null, tried: chapter.replace.tried ?? null } : null,
+    replaced: chapter.replaced ?? null,
+  };
+}
+
+/**
+ * Flag a kept chapter to be replaced by a better copy, and queue the look at
+ * the front (`ArchiveChapter.replace`). `from` is a copy picked by hand (the
+ * one the reader has open from another source), taken as it is. Returns false
+ * when the chapter is not kept here.
+ */
+export function flagReplacement(seriesId: string, number: number, mangaId?: string | null, from?: ElsewhereChapter): boolean {
+  const index = readIndex();
+  const entry = entryFor(index, seriesId, mangaId);
+  if (!entry) return false;
+  const manifest = readManifest(entry.folder);
+  const chapter = manifest?.chapters.find((c) => c.number === number);
+  if (!manifest || !chapter) return false;
+  chapter.replace = { at: Date.now(), ...(from ? { from } : {}), note: null };
+  writeManifest(entry.folder, manifest);
+  const rest = index.queue.filter((q) => !(q.seriesId === entry.seriesId && q.chapterId === chapter.chapterId && q.replace));
+  index.queue = [{ seriesId: entry.seriesId, chapterId: chapter.chapterId, number, name: chapter.name, tries: 0, error: null, replace: true }, ...rest];
+  writeIndex(index);
+  return true;
+}
+
+/** Stop looking for a better copy. The copy kept stays as it is. */
+export function unflagReplacement(seriesId: string, number: number, mangaId?: string | null): boolean {
+  const index = readIndex();
+  const entry = entryFor(index, seriesId, mangaId);
+  if (!entry) return false;
+  const manifest = readManifest(entry.folder);
+  const chapter = manifest?.chapters.find((c) => c.number === number);
+  if (!manifest || !chapter?.replace) return false;
+  delete chapter.replace;
+  writeManifest(entry.folder, manifest);
+  index.queue = index.queue.filter((q) => !(q.seriesId === entry.seriesId && q.chapterId === chapter.chapterId && q.replace));
+  writeIndex(index);
+  return true;
+}
+
+/** From the sweep: a flagged chapter whose last look found nothing is looked for again a day later. */
+function requeueReplacements(now = Date.now()): void {
+  const index = readIndex();
+  let changed = false;
+  for (const entry of index.series) {
+    const manifest = readManifest(entry.folder);
+    for (const chapter of manifest?.chapters ?? []) {
+      if (!chapter.replace || now - (chapter.replace.tried ?? 0) < DAY_MS) continue;
+      if (index.queue.some((q) => q.seriesId === entry.seriesId && q.chapterId === chapter.chapterId)) continue;
+      index.queue.push({ seriesId: entry.seriesId, chapterId: chapter.chapterId, number: chapter.number, name: chapter.name, tries: 0, error: null, replace: true });
+      changed = true;
+    }
+  }
+  if (changed) writeIndex(index);
+}
+
+/** A rename Windows may refuse for a moment (OneDrive, a virus scanner): tried for about three seconds. */
+function renameRetrying(from: string, to: string): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      renameSync(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt >= 10 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 * (attempt + 1));
+    }
+  }
+}
+
+/**
+ * Look for a better copy of a flagged chapter and, found, put it in the kept
+ * one's place (`ArchiveChapter.replace`).
+ *
+ * **The kept copy is never thrown away first.** The new pages go into a
+ * folder beside it (`<chapter>.replacing`); only once every page is there and
+ * the chapter passes the checks every kept chapter passes (`refusal`) is the
+ * old folder moved aside, the new one moved into its place, and the old one
+ * deleted. A copy that fails partway leaves the kept chapter exactly as it
+ * was, and the next candidate is tried.
+ *
+ * The candidates are ranked by `rankReplacements`: more pages than kept;
+ * of those that look whole beside the neighbours, the series' own source
+ * first. One from the series' own source (another edition of the number,
+ * or the same entry with more pages now) becomes the chapter's own id; one
+ * from elsewhere is recorded as `from`, as a chapter saved from another source
+ * always has been.
+ */
+async function replaceChapter(baseUrl: string, item: QueueItem, tools: ArchiveTools): Promise<void> {
+  const folder = folderOf(item.seriesId);
+  const manifest = folder ? readManifest(folder) : null;
+  const chapter = manifest?.chapters.find((c) => c.chapterId === item.chapterId);
+  if (!folder || !manifest || !chapter?.replace) return;
+  const kept = chapter.done ? chapter.pages.length : 0;
+
+
+  const note = (text: string) => {
+    const fresh = readManifest(folder);
+    const now = fresh?.chapters.find((c) => c.chapterId === item.chapterId);
+    if (!fresh || !now?.replace) return;
+    now.replace = { ...now.replace, tried: Date.now(), note: text };
+    writeManifest(folder, fresh);
+  };
+
+  let candidates: Replacement[] = [];
+  const picked = chapter.replace.from;
+  try {
+    if (picked) {
+      const paths = picked.peer ? await tools.peer!.pages(picked.peer, picked.chapterId) : await tools.pages(picked.chapterId);
+      // The series' own source picked by hand is its own source: another edition of the number becomes the chapter kept.
+      const own = !picked.peer && picked.sourceName === manifest.source?.sourceName;
+      candidates =
+        paths.length > 0
+          ? [{ label: picked.sourceName, pages: paths.length, own, from: picked, paths, ...(own && picked.chapterId !== chapter.chapterId ? { edition: picked.chapterId } : {}) }]
+          : [];
+    } else if (tools.replacements) {
+      // What its neighbours usually have, from the same source as the rest: a copy near that looks whole.
+      const typical = typicalPages(
+        manifest.chapters.filter((c) => c.done && !c.from && !c.replace).map((c) => ({ number: c.number, pages: c.pages.length })),
+        chapter.number
+      );
+      candidates = rankReplacements(
+        await tools.replacements({ seriesId: item.seriesId, title: manifest.title, source: manifest.source }, { number: chapter.number, chapterId: chapter.chapterId, sameAs: chapter.sameAs ?? [] }, kept),
+        kept,
+        typical
+      );
+    }
+  } catch (error) {
+    note(`could not look: ${error instanceof Error ? error.message.split(/\r?\n/)[0] : 'no answer'}`);
+    return;
+  }
+  if (candidates.length === 0) {
+    note(picked ? `${picked.sourceName} listed no pages for it` : `nothing with more than ${kept} page${kept === 1 ? '' : 's'} found yet, looked again daily`);
+    return;
+  }
+
+  const seriesDir = join(archiveRoot(), folder);
+  const dir = join(seriesDir, chapter.folder);
+  const staging = `${dir}.replacing`;
+  const problems: string[] = [];
+  for (const candidate of candidates) {
+    rmSync(staging, { recursive: true, force: true });
+    mkdirSync(staging, { recursive: true });
+    const pages: ArchivePage[] = [];
+    try {
+      const from = candidate.from;
+      for (const path of candidate.paths) {
+        const got = from.peer
+          ? await tools.peer!.page(from.peer, from.chapterId, path)
+          : (cachedPageAnywhere(path, from.chapterId) ?? (await sharedPage(`${baseUrl}${path}`)));
+        const { body, type } = await compress(got, read().archiveQuality);
+        const matched = PAGE_PATH.exec(path);
+        const position = matched ? Number.parseInt(matched[1], 10) + 1 : candidate.paths.indexOf(path) + 1;
+        const file = `${String(position).padStart(3, '0')}.${extensionFor(type)}`;
+        writeFileAtomic(join(staging, file), body);
+        pages.push({ path, file, type, bytes: body.length });
+      }
+      pages.sort((a, b) => a.file.localeCompare(b.file));
+      const why = await refusal({ ...chapter, pages }, staging, item.seriesId);
+      if (why) throw new Error(why);
+    } catch (error) {
+      problems.push(`${candidate.label}: ${error instanceof Error ? error.message.split(/\r?\n/)[0] : 'failed'}`);
+      continue;
+    }
+
+    // Whole and checked: into the kept one's place, the old copy last of all.
+    const fresh = readManifest(folder);
+    const now = fresh?.chapters.find((c) => c.chapterId === item.chapterId);
+    if (!fresh || !now?.replace) break; // Unflagged meanwhile: leave it be.
+    const old = `${dir}.old`;
+    rmSync(old, { recursive: true, force: true });
+    if (existsSync(dir)) renameRetrying(dir, old);
+    try {
+      renameRetrying(staging, dir);
+    } catch (error) {
+      if (existsSync(old)) renameRetrying(old, dir);
+      throw error;
+    }
+    rmSync(old, { recursive: true, force: true });
+
+    const was = now.done ? now.pages.length : 0;
+    // The copy it was kept from before, if another source's, is not what is kept now.
+    const before = now.from && !now.from.peer ? now.from.chapterId : null;
+    if (before && before !== candidate.from.chapterId) now.sameAs = (now.sameAs ?? []).filter((id) => id !== before);
+    if (candidate.edition) {
+      // The series' own source's other entry for this number becomes the chapter kept.
+      now.sameAs = [...new Set([...(now.sameAs ?? []), now.chapterId])].filter((id) => id !== candidate.edition);
+      now.chapterId = candidate.edition;
+      delete now.from;
+    } else if (candidate.own) {
+      delete now.from;
+    } else {
+      now.from = candidate.from;
+      now.sameAs = [...new Set([...(now.sameAs ?? []), ...(candidate.from.peer ? [] : [candidate.from.chapterId])])];
+    }
+    now.pages = pages;
+    now.expected = pages.length;
+    now.done = true;
+    now.error = null;
+    now.at = Date.now();
+    now.reviewed = true;
+    delete now.refetch;
+    delete now.refused;
+    delete now.replace;
+    now.replaced = { at: Date.now(), was, by: candidate.label };
+    writeManifest(folder, fresh);
+    // The queue still names the old id for anything else waiting on it.
+    if (candidate.edition) {
+      const index = readIndex();
+      for (const q of index.queue) if (q.seriesId === item.seriesId && q.chapterId === item.chapterId && !q.replace) q.chapterId = candidate.edition;
+      writeIndex(index);
+    }
+    return;
+  }
+  rmSync(staging, { recursive: true, force: true });
+  note(`the ${candidates.length} longer cop${candidates.length === 1 ? 'y' : 'ies'} found would not keep: ${problems.slice(0, 3).join('; ')}`);
 }
 
 /* ------------------------------------------------------------------ *
@@ -1331,6 +1776,7 @@ export async function sweepArchive(
 
   const url = await tools.connect();
   if (!url) return { checked: 0, queued: 0 };
+  requeueReplacements();
 
   let checked = 0;
   let queued = 0;
@@ -1366,30 +1812,54 @@ export async function sweepArchive(
  * disk. They should agree, and the one that answers "will my drive fill up" is
  * this one.
  */
-export function diskUsage(): { bytes: number; files: number } {
+/*
+ * Measured in the background, and the last measure answered at once
+ * (2026-11-26). It walked every kept page synchronously on each read of the
+ * overview: about 5.5 seconds for this PC's collection, in a OneDrive folder,
+ * during which the server answered nothing, and every chapter list and Source
+ * management screen reads the overview after each change. So a tap that saved
+ * in 15ms looked like it took six seconds. Now the walk is asynchronous, runs at
+ * most every ten minutes, and the overview says what the last one found (null
+ * until the first has finished, which the screen covers with the manifests'
+ * own sum).
+ */
+const DISK_STALE_MS = 10 * 60_000;
+let disk: { bytes: number; files: number; at: number } | null = null;
+let measuring = false;
+
+export function diskUsage(): { bytes: number; files: number } | null {
+  if (!measuring && (!disk || Date.now() - disk.at > DISK_STALE_MS)) void measureDisk();
+  return disk ? { bytes: disk.bytes, files: disk.files } : null;
+}
+
+async function measureDisk(): Promise<void> {
+  measuring = true;
   let bytes = 0;
   let files = 0;
-  const walk = (dir: string): void => {
-    let entries: string[];
+  const walk = async (dir: string): Promise<void> => {
+    let entries: Dirent[];
     try {
-      entries = readdirSync(dir);
+      entries = await readdir(dir, { withFileTypes: true });
     } catch {
       return;
     }
-    for (const name of entries) {
-      const full = join(dir, name);
-      try {
-        const info = statSync(full);
-        if (info.isDirectory()) walk(full);
-        else {
-          bytes += info.size;
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) await walk(full);
+      else {
+        try {
+          bytes += (await stat(full)).size;
           files += 1;
+        } catch {
+          // Removed between the listing and the stat; not an error worth raising.
         }
-      } catch {
-        // Removed between the listing and the stat; not an error worth raising.
       }
     }
   };
-  walk(archiveRoot());
-  return { bytes, files };
+  try {
+    await walk(archiveRoot());
+    disk = { bytes, files, at: Date.now() };
+  } finally {
+    measuring = false;
+  }
 }

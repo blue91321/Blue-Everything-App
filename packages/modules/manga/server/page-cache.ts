@@ -32,6 +32,7 @@ import { isWholeImage } from '../web/image-bytes.js';
 import { sharedPage } from './page-fetch.js';
 import { currentPagePath } from './page-path.js';
 import { sameChapterTwice } from '../web/duplicate-pages.js';
+import { SCRAMBLED_MESSAGE, chapterOrder } from './page-order.js';
 
 export const KEEP_CHAPTERS = 10;
 
@@ -49,7 +50,25 @@ type Entry = {
   /** Page path → content type, for the ones on disk. */
   stored: Record<string, string>;
   at: number;
+  /**
+   * Whether its pages are in their own order, once every page is here
+   * (`chapterRefusal`): null when they are, the reason when they are not,
+   * absent until looked at. Forgotten when the source's page list changes.
+   */
+  order?: string | null;
+  /** Which `ORDER_RULE` made `order`: one made by an older rule is looked at again. */
+  orderRule?: number;
 };
+
+/**
+ * Bumped whenever `judgeOrder` changes what it refuses, so verdicts kept in the
+ * index are made again. 2 (2026-11-28): one misplaced cut is no longer enough,
+ * which had refused a printed manga's chapters (see `web/page-order.ts`).
+ */
+const ORDER_RULE = 2;
+
+/** The kept verdict, or undefined when there is none or an older rule made it. */
+const keptOrder = (e: Entry): string | null | undefined => ((e.orderRule ?? 1) === ORDER_RULE ? e.order : undefined);
 
 type Index = { chapters: Entry[] };
 
@@ -146,6 +165,11 @@ export function rememberChapter(seriesId: string, chapterId: string, pages: stri
   const index = readIndex();
   const had = index.chapters.find((c) => c.seriesId === seriesId && c.chapterId === chapterId);
   const entry: Entry = had ? { ...had, pages, at } : { seriesId, chapterId, pages, stored: {}, at };
+  // A new page list is a new chapter as far as its order goes.
+  if (had && had.pages.join('\n') !== pages.join('\n')) {
+    delete entry.order;
+    delete entry.orderRule;
+  }
   // Sorted rather than unshifted, because `at` is no longer always "now".
   index.chapters = [entry, ...index.chapters.filter((c) => c !== had)]
     .sort((a, b) => b.at - a.at)
@@ -202,7 +226,8 @@ export function keepPage(seriesId: string, path: string, body: Buffer, type: str
   writeIndex(index);
 }
 
-const filling = new Set<string>();
+/** Fills under way, by series and chapter, so `chapterRefusal` can wait for one. */
+const filling = new Map<string, Promise<void>>();
 
 /**
  * Fetch the pages of a remembered chapter that are not on disk yet, one at a
@@ -213,10 +238,21 @@ const filling = new Set<string>();
  * of the chapter to be fetched while you read it. Three in a row means the
  * source is down rather than flaky, and it stops then.
  */
-export async function fillChapter(baseUrl: string, seriesId: string, chapterId: string): Promise<void> {
+export function fillChapter(baseUrl: string, seriesId: string, chapterId: string): Promise<void> {
   const key = `${seriesId}:${chapterId}`;
-  if (filling.has(key)) return;
-  filling.add(key);
+  const already = filling.get(key);
+  if (already) return already;
+  const fill = fillPages(baseUrl, seriesId, chapterId).finally(() => {
+    filling.delete(key);
+    dropDuplicateCopies(seriesId);
+  });
+  filling.set(key, fill);
+  // Judged as soon as it is whole, beside reading ahead rather than before it, so a reader opening it again is told at once.
+  void fill.then(() => chapterRefusal(seriesId, chapterId, 0)).catch(() => undefined);
+  return fill;
+}
+
+async function fillPages(baseUrl: string, seriesId: string, chapterId: string): Promise<void> {
   try {
     const passed = new Set<string>();
     let failedInARow = 0;
@@ -237,10 +273,54 @@ export async function fillChapter(baseUrl: string, seriesId: string, chapterId: 
     }
   } catch {
     // The rest is fetched as the reader asks for it, and kept then.
-  } finally {
-    filling.delete(key);
-    dropDuplicateCopies(seriesId);
   }
+}
+
+/**
+ * Why a cached chapter's pages are refused, or null (2026-11-23): out of order
+ * at the source (`judgeOrder`). Waits up to `waitMs` for a fill under way,
+ * then judges once every page is here, once per page list. Null too while it
+ * cannot tell: pages still missing, or no way to read them.
+ *
+ * Reading is not stopped on the PC's side: the reader asks this once it has
+ * every page and says so on screen, with the chapter's other sources.
+ */
+export async function chapterRefusal(seriesId: string, chapterId: string, waitMs = 90_000): Promise<string | null> {
+  const fill = filling.get(`${seriesId}:${chapterId}`);
+  if (fill && waitMs > 0) await Promise.race([fill, new Promise((r) => setTimeout(r, waitMs))]);
+  const find = () => readIndex().chapters.find((c) => c.seriesId === seriesId && c.chapterId === chapterId);
+  const e = find();
+  if (!e) return null;
+  const kept = keptOrder(e);
+  if (kept !== undefined) return kept;
+  if (e.pages.length === 0 || !e.pages.every((p) => p in e.stored)) return null;
+  const verdict = await chapterOrder(
+    e.pages.map((path) => () => {
+      const file = fileOf(e, path);
+      try {
+        return file && existsSync(file) ? readFileSync(file) : null;
+      } catch {
+        return null;
+      }
+    })
+  );
+  if (!verdict) return null;
+  const why = verdict.scrambled ? SCRAMBLED_MESSAGE : null;
+  // Written onto the entry as it is now: the index may have moved on meanwhile.
+  const index = readIndex();
+  const now = index.chapters.find((c) => c.seriesId === seriesId && c.chapterId === chapterId);
+  if (now && now.pages.join('\n') === e.pages.join('\n')) {
+    now.order = why;
+    now.orderRule = ORDER_RULE;
+    writeIndex(index);
+  }
+  return why;
+}
+
+/** What is known of a cached chapter's order without looking: see `chapterRefusal`. */
+export function knownRefusal(seriesId: string, chapterId: string): string | null {
+  const e = readIndex().chapters.find((c) => c.seriesId === seriesId && c.chapterId === chapterId);
+  return (e && keptOrder(e)) ?? null;
 }
 
 /**

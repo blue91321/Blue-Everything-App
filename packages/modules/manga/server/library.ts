@@ -73,6 +73,23 @@ export type Series = SeriesIds & {
   /** The newest chapter the source has, as of `sourceCheckedAt`. */
   sourceChapter: number | null;
   /**
+   * Where its chapters are read from first (2026-11-26, Source management).
+   * `kept` is the Local collection: the chapter list and pages come from this
+   * PC, and `source` is still asked for new chapters. `source` is the linked
+   * site, chosen by hand. **Absent means not chosen**, and a series becomes
+   * `kept` by itself once every chapter is in the Local collection
+   * (`promoteFullyKept` in `primary.ts`); choosing the site is stored, so it is
+   * not switched back.
+   */
+  primary?: 'kept' | 'source';
+  /**
+   * Sources never used as a backup for this series, by name: left out when a
+   * chapter is looked for elsewhere (the reader, the Local collection's
+   * fallback and replacements) and when its source is switched by itself.
+   * Optional, absent means none.
+   */
+  excludedSources?: string[];
+  /**
    * Genres, as the linked source lists them — see `tags.ts`. Absent means not
    * asked yet; an empty list means asked, and the source has none.
    */
@@ -153,6 +170,14 @@ export type Series = SeriesIds & {
    * in the reader. Absent means not known, and margins decide nothing.
    */
   pageMargins?: 'inner' | 'outer';
+  /**
+   * Its chapters are not checked for pages out of order (2026-11-28): set from
+   * the reader's *Pages out of order* card, **Don't check this series**, when
+   * the check is wrong about it. The reader is not warned and the Local
+   * collection keeps its chapters as they come. A site's placeholder is still
+   * refused. Only `true` is stored, like `favourite`. See `trustsOrder`.
+   */
+  trustOrder?: true;
   /**
    * Names it went by before, newest last — see `titles.ts`. Kept when linking
    * renames a series after its source, so the Library's title box still finds
@@ -310,6 +335,9 @@ export interface ReleaseScope {
   shelves: string[];
 }
 
+/** What a library that never chose notifies about: its favourites. */
+export const DEFAULT_RELEASE_SCOPE: ReleaseScope = { favourites: true, shelves: [] };
+
 /**
  * The scope as stored: null (every series) when nothing is chosen, and shelves
  * that no longer exist dropped. Choosing nothing reads as "every series"
@@ -334,6 +362,12 @@ export function inReleaseScope(scope: ReleaseScope | null, series: { favourite?:
 export function isPutAway(store: { libraries: MangaLibrary[] }, series: { libraries?: string[] }): boolean {
   if (!series.libraries?.length) return false;
   return store.libraries.some((l) => l.hidden === true && series.libraries!.includes(l.id));
+}
+
+/** Whether a series' chapters are left unchecked for pages out of order (`Series.trustOrder`), followed or a glimpse. */
+export function trustsOrder(seriesId: string): boolean {
+  const store = read();
+  return (store.series.find((s) => s.id === seriesId) ?? store.glimpses.find((g) => g.id === seriesId))?.trustOrder === true;
 }
 
 /**
@@ -366,6 +400,8 @@ export interface Glimpse {
   addedAt: number;
   /** As on `Series`. */
   pageMargins?: 'inner' | 'outer';
+  /** As on `Series`. */
+  trustOrder?: true;
 }
 
 export type Store = {
@@ -506,6 +542,11 @@ export type Store = {
    * named shelves, or both (either is enough). Asked for on 2026-11-09. Only
    * the notification is narrowed: every chapter is still recorded, and the
    * task switch is its own. A hidden shelf still wins (`isPutAway`).
+   *
+   * **Favourites only by default** (2026-11-28, Blake's choice): a new
+   * library, or one that never had the setting, starts there; a library that
+   * chose, every series included, keeps its choice, since a stored null is a
+   * choice and an absent one is not.
    */
   releaseNudgesFor: ReleaseScope | null;
   /**
@@ -631,7 +672,7 @@ function emptyStore(): Store {
     shelfNewFirst: true,
     shelfFavFirst: false,
     releaseNudges: true,
-    releaseNudgesFor: null,
+    releaseNudgesFor: { ...DEFAULT_RELEASE_SCOPE, shelves: [] },
     autoUpdateExtensions: true,
     autoSwitchSources: true,
     autoKeepFavourites: false,
@@ -704,7 +745,10 @@ function readStored(): Store {
       archiveFolder:
         typeof parsed.archiveFolder === 'string' && parsed.archiveFolder.trim() ? parsed.archiveFolder : null,
       releaseNudges: parsed.releaseNudges !== false,
-      releaseNudgesFor: cleanReleaseScope(parsed.releaseNudgesFor, Array.isArray(parsed.libraries) ? parsed.libraries : []),
+      releaseNudgesFor:
+        'releaseNudgesFor' in parsed
+          ? cleanReleaseScope(parsed.releaseNudgesFor, Array.isArray(parsed.libraries) ? parsed.libraries : [])
+          : { ...DEFAULT_RELEASE_SCOPE, shelves: [] },
       autoUpdateExtensions: parsed.autoUpdateExtensions !== false,
       autoSwitchSources: parsed.autoSwitchSources !== false,
       autoKeepFavourites: parsed.autoKeepFavourites === true,
@@ -764,6 +808,10 @@ function readStored(): Store {
         // Only `true` survives, so a stray `"yes"` in a hand-edited file is a no.
         ...(s.favourite === true ? { favourite: true as const } : {}),
         ...(isRating(s.rating) ? { rating: s.rating } : {}),
+        ...(s.primary === 'kept' || s.primary === 'source' ? { primary: s.primary } : { primary: undefined }),
+        ...(Array.isArray(s.excludedSources)
+          ? { excludedSources: s.excludedSources.filter((n: unknown): n is string => typeof n === 'string') }
+          : {}),
         ...(Array.isArray(s.libraries) && s.libraries.some((l: unknown) => typeof l === 'string')
           ? { libraries: s.libraries.filter((l: unknown): l is string => typeof l === 'string') }
           : {}),

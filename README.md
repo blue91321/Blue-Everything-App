@@ -1,12 +1,16 @@
 # Blue Everything
 
-An **interruption-aware nudge engine** for one person, one Windows PC and one
-iPhone.
+A personal app for one person, one Windows PC and one phone: the things used
+every day, in one place. Tasks and habits, notes, a manga reader, a password
+vault, a calendar, trips, weather, blueprints, voice commands, and connections
+to Spotify, Steam, Discord and the rest.
 
-It is not a to-do list. The point is that it knows what you are doing on
-Windows, holds a reminder while you are mid-match, and delivers it the instant
-you hit a natural break. Tasks, habits, time tracking and notes exist to give
-that engine something worth saying.
+The core, and the one part that can't be switched off, is an
+**interruption-aware nudge engine**. It knows what you are doing on Windows,
+holds a reminder while you are mid-match, and delivers it at the next natural
+break. Everything else is a package you can switch off or delete. Being watched
+is a choice too: setup asks whether the PC app may notice which window is in
+front, and with that off, reminders arrive whenever you are at the PC.
 
 Built for one user. There is no multi-tenancy, no accounts and no sign-up flow,
 and there is not going to be. If you want to run it, you run your own copy.
@@ -14,7 +18,7 @@ and there is not going to be. If you want to run it, you run your own copy.
 ```
 Windows agent  ──┐
  · attention sensor │
- · popups and tray  ├──►  Fastify + SQLite  ◄── Tailscale ── iPhone PWA
+ · popups and tray  ├──►  Fastify + SQLite  ◄── Tailscale ── phone PWA
  · voice listener  ─┘      (runs on your PC)         · web push
                            · tasks/habits/notes      · quick capture
                            · nudge queue
@@ -22,7 +26,7 @@ Windows agent  ──┐
 
 ## Pick what you actually want
 
-The nudge engine is the app. Everything else is optional:
+Only the nudge engine is always there. Everything else is optional:
 
 | | What it does |
 | --- | --- |

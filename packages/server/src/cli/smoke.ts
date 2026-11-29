@@ -2283,6 +2283,69 @@ console.log('games, and what may interrupt one');
   const undetected = await report({ state: 'in-game', liveGames: ['cs2.exe'] });
   check('detection off lets everything through', undetected.json().deliver.some((n: {title:string}) => n.title === 'Held back'));
 
+  /*
+   * Not watching at all (`noticeActivity`, asked in onboarding): whatever the
+   * agent sent, no window or game name is kept, and a match is ordinary use.
+   */
+  await app.inject({ method: 'PATCH', url: '/api/settings', payload: { gameDetectionEnabled: true, noticeActivity: false } });
+  await post('/api/nudges', { title: 'Unwatched', minQuality: 'any' });
+  const unwatched = await report({
+    state: 'in-game',
+    liveGames: ['secret-probe.exe'],
+    exe: 'secret-probe.exe',
+    title: 'A private window title',
+    reason: 'secret-probe.exe running',
+  });
+  check('not watching lets a match through', unwatched.json().deliver.some((n: { title: string }) => n.title === 'Unwatched'));
+  check(
+    'and tells the agent to stop looking, games included',
+    unwatched.json().noticeActivity === false && unwatched.json().gameDetectionEnabled === false
+  );
+  {
+    const { db } = await import('../db/client.js');
+    const { attentionSamples } = await import('../db/schema.js');
+    const rows = await db.select().from(attentionSamples);
+    check('a row was still written, saying only that you were at the PC', rows.some((r) => r.reason === 'at the PC' && r.exe === null));
+    check(
+      'and no window name, title or game was kept',
+      !rows.some((r) => [r.exe, r.title, r.reason, r.liveGames].some((v) => (v ?? '').includes('secret-probe') || (v ?? '').includes('private window')))
+    );
+    const seen = (await app.inject({ method: 'GET', url: '/api/games' })).json() as Array<{ exe: string }>;
+    check('nor put on the games list', !seen.some((g) => g.exe === 'secret-probe.exe'));
+  }
+  await app.inject({ method: 'PATCH', url: '/api/settings', payload: { noticeActivity: true } });
+
+  /*
+   * Kinds of notification (`nudge-kinds.ts`): one switched off raises nothing,
+   * loses what of it was waiting, and is held at delivery even when a row was
+   * inserted without asking.
+   */
+  {
+    type Kind = { id: string; on: boolean; raised: number };
+    type Sent = { title: string };
+    await post('/api/nudges', { title: 'Kind held', minQuality: 'any', earliestAt: Date.now() + 60 * 60_000 });
+    const off = await app.inject({ method: 'PUT', url: '/api/notifications/other', payload: { on: false } });
+    const listed = off.json().kinds as Kind[];
+    check("the list names core's three kinds", ['task', 'habit', 'other'].every((id) => listed.some((k) => k.id === id)), JSON.stringify(listed.map((k) => k.id)));
+    const other = listed.find((k) => k.id === 'other');
+    check('and says one is off, with what it raised this week', other?.on === false && (other?.raised ?? 0) > 0, JSON.stringify(other));
+    const raisedOff = await app.inject({ method: 'POST', url: '/api/nudges', payload: { title: 'Refused', minQuality: 'any' } });
+    check('a kind switched off is refused when raised', raisedOff.statusCode === 409, `${raisedOff.statusCode}`);
+    const queue = (await app.inject({ method: 'GET', url: '/api/nudges/queue' })).json() as Sent[];
+    check('and what of it was waiting is cleared', !queue.some((n) => n.title === 'Kind held'));
+    check('an unknown kind is a 404', (await app.inject({ method: 'PUT', url: '/api/notifications/no-such', payload: { on: false } })).statusCode === 404);
+    check('a body that is not on or off is a 400', (await app.inject({ method: 'PUT', url: '/api/notifications/other', payload: { on: 'no' } })).statusCode === 400);
+    const { db } = await import('../db/client.js');
+    const { nudges } = await import('../db/schema.js');
+    await db.insert(nudges).values({ title: 'Sneaked in', kind: 'other', minQuality: 'any' });
+    const sneaked = await report({ state: 'free', liveGames: [] });
+    check('one inserted without asking is not delivered while its kind is off', !sneaked.json().deliver.some((n: Sent) => n.title === 'Sneaked in'));
+    await app.inject({ method: 'PUT', url: '/api/notifications/other', payload: { on: true } });
+    await post('/api/nudges', { title: 'Let through', minQuality: 'any' });
+    const through = await report({ state: 'free', liveGames: [] });
+    check('and back on, the same moment delivers', through.json().deliver.some((n: Sent) => n.title === 'Let through'), JSON.stringify(through.json().deliver.map((n: Sent) => n.title)));
+  }
+
   /* Not a game any more: unticking it removes it from the decision entirely. */
   await app.inject({ method: 'PATCH', url: '/api/settings', payload: { gameDetectionEnabled: true, interruptDuringGames: false } });
   await app.inject({ method: 'PATCH', url: '/api/games/cs2.exe', payload: { isGame: false, allowInterruptions: null } });

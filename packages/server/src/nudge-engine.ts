@@ -25,6 +25,7 @@ import {
 import { db } from './db/client.js';
 import { habitEntries, habits, nudges, settings, tasks } from './db/schema.js';
 import { phones } from './push-port.js';
+import { kindsSwitchedOff, nudgeKindIsOn } from './nudge-kinds.js';
 import { periodKeyFor } from './routes/habits.js';
 import { runningGames } from './routes/games.js';
 
@@ -142,6 +143,8 @@ export interface DeliveryResult {
 
 interface Winner {
   nudge: DeliverableNudge;
+  /** Which part of the app raised it (`nudge-kinds.ts`); null on rows from before kinds. */
+  kind: string | null;
   escalated: boolean;
   mayPush: boolean;
 }
@@ -230,9 +233,16 @@ async function lastDoneAtOf(habitId: string): Promise<number | null> {
 async function freshenForDelivery(winners: Winner[], now: number): Promise<Winner[]> {
   const drop = (id: string) => db.update(nudges).set({ state: 'expired' }).where(eq(nudges.id, id));
   const kept: Winner[] = [];
+  // Switched off in Settings → Notifications while it waited, or raised by
+  // something that inserted the row without asking (`nudge-kinds.ts`).
+  const off = await kindsSwitchedOff(winners.map((w) => w.kind));
 
   for (const winner of winners) {
     const { id, habitId, taskId } = winner.nudge;
+    if (winner.kind && off.has(winner.kind)) {
+      await drop(id);
+      continue;
+    }
 
     if (habitId) {
       const [habit] = await db.select().from(habits).where(eq(habits.id, habitId));
@@ -311,7 +321,9 @@ export async function resolveMoment(
 
   // Detection off means a game is not a thing this install recognises, so the
   // moment is judged as though it were ordinary use.
-  if (!prefs.gameDetectionEnabled) return momentQuality('free', report.stoppingPoint);
+  // Not watching at all (`noticeActivity`) is the same, and a report from an
+  // install that is not watched has had `in-game` taken out already.
+  if (!prefs.gameDetectionEnabled || !prefs.noticeActivity) return momentQuality('free', report.stoppingPoint);
 
   const running = await runningGames(report.liveGames);
   const allowed = gamesAllowInterruption(running, Boolean(prefs.interruptDuringGames));
@@ -370,7 +382,7 @@ export async function collectDeliverable(
       )
     );
 
-  const winners: { nudge: DeliverableNudge; escalated: boolean; mayPush: boolean }[] = [];
+  const winners: Winner[] = [];
   for (const nudge of candidates) {
     const decision = shouldDeliver(nudge, { now, state: report.state, moment: effectiveMoment, quiet });
     if (!decision.deliver) continue;
@@ -378,6 +390,7 @@ export async function collectDeliverable(
     winners.push({
       escalated: decision.escalated,
       mayPush: Boolean(nudge.pushToPhone),
+      kind: nudge.kind,
       nudge: {
         id: nudge.id,
         title: nudge.title,
@@ -486,6 +499,8 @@ export function reminderWindowOpen(startMinute: number, at: Date): boolean {
 }
 
 export async function sweepHabitReminders(now = Date.now()): Promise<number> {
+  // Switched off in Settings → Notifications: the habits still count, nothing is raised.
+  if (!(await nudgeKindIsOn('habit'))) return 0;
   /*
    * Every active habit, not only those with a reminder interval set.
    *
@@ -573,6 +588,7 @@ export async function sweepHabitReminders(now = Date.now()): Promise<number> {
     if (since > now - intervalMs) continue;
 
     await db.insert(nudges).values({
+      kind: 'habit',
       title: habit.name,
       body: progressLine(habit, { done, lastDoneAt }, now),
       habitId: habit.id,
@@ -610,6 +626,7 @@ export const RENUDGE_COOLDOWN_MS = 45 * 60_000;
  * without a separate scheduler process.
  */
 export async function sweepDueTasks(now = Date.now()): Promise<number> {
+  if (!(await nudgeKindIsOn('task'))) return 0;
   const soon = now + DUE_SOON_WINDOW_MS;
 
   /**
@@ -675,6 +692,7 @@ export async function sweepDueTasks(now = Date.now()): Promise<number> {
       : Math.max(now, (task.dueAt ?? now) - DUE_SOON_WINDOW_MS);
 
     await db.insert(nudges).values({
+      kind: 'task',
       title: task.title,
       body: task.notes,
       taskId: task.id,

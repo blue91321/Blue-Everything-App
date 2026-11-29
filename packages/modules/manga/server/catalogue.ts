@@ -39,7 +39,7 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { changes, dataDir, db, getSettings, isGuest, nudges, writeFileAtomic } from '@everything/server/module-api';
+import { changes, dataDir, getSettings, isGuest, raiseNudge, writeFileAtomic } from '@everything/server/module-api';
 import { resolvePush } from '@everything/shared';
 import { hearNotes, type ListedSource } from './catalogue-notes.js';
 import { isPutAway, read, type Series } from './library.js';
@@ -116,6 +116,8 @@ interface Index {
   tried: Record<string, number>;
   settings: CatalogueSettings;
   seededAt: number | null;
+  /** When the last "more chapters elsewhere" nudge was raised, so there is at most one a day (`tellAhead`). */
+  nudgedAt?: number;
 }
 
 export interface CatalogueSettings {
@@ -140,7 +142,8 @@ const DIR = () => join(dataDir, 'manga-catalogue');
 const INDEX = () => join(DIR(), 'index.json');
 const listFile = (sourceId: string) => join(DIR(), `source-${sourceId.replace(/[^0-9A-Za-z-]/g, '')}.json`);
 
-const EMPTY = (): Index => ({ v: 1, sources: {}, counts: {}, searched: {}, told: {}, tried: {}, settings: { nudge: true, background: true, automatic: true }, seededAt: null });
+// The nudge starts off (2026-11-28, Blake's choice): one that never chose is told nothing until it switches it on.
+const EMPTY = (): Index => ({ v: 1, sources: {}, counts: {}, searched: {}, told: {}, tried: {}, settings: { nudge: false, background: true, automatic: true }, seededAt: null });
 
 interface Loaded {
   data: SourceList;
@@ -365,13 +368,21 @@ export function aheadCopies(s: Series, now = Date.now()): CopyCount[] {
 
 /* ---------------------------------------------------------------- telling you */
 
-/** Up to three a pass by name; more than that is one nudge saying how many, so a first check does not fill the screen. */
-const NAMED_AT_MOST = 3;
+/** The kind these nudges carry, for Settings → Notifications (`nudge-kinds.ts`). */
+export const ELSEWHERE_KIND = 'manga-elsewhere';
 const NUDGE_LIFE_MS = 3 * 24 * 60 * 60_000;
+/**
+ * At most one nudge in this long (2026-11-28). It was up to three a pass, by
+ * name, and the check passes every half hour: twenty-two in the week before,
+ * nearly every notification that reached Blake. A series not told about yet
+ * stays untold, so the next one carries it.
+ */
+const NUDGE_GAP_MS = 20 * 60 * 60_000;
 
 export async function tellAhead(now = Date.now()): Promise<number> {
   const idx = load();
   if (!idx.settings.nudge) return 0;
+  if (idx.nudgedAt !== undefined && now - idx.nudgedAt < NUDGE_GAP_MS) return 0;
   const store = read();
   const news: Array<{ s: Series; best: CopyCount }> = [];
   for (const s of store.series) {
@@ -382,17 +393,20 @@ export async function tellAhead(now = Date.now()): Promise<number> {
   if (news.length === 0) return 0;
   const pushDefault = Boolean((await getSettings()).pushDefault);
   const base = { taskId: null, earliestAt: now, expiresAt: now + NUDGE_LIFE_MS, minQuality: 'any' as const, pushToPhone: resolvePush(null, pushDefault) ? 1 : 0 };
-  if (news.length <= NAMED_AT_MOST) {
-    for (const { s, best } of news) {
-      await db.insert(nudges).values({ ...base, title: `📚 ${s.title}`, body: `More chapters elsewhere: ${aheadText(best, ownNewest(s), s.source?.sourceName ?? null)}` });
-    }
-  } else {
-    await db.insert(nudges).values({
-      ...base,
-      title: '📚 More chapters on other sources',
-      body: `${news.length} series have chapters on another source that yours does not, ${news.slice(0, 3).map(({ s }) => s.title).join(', ')} among them. Manga → More lists them.`,
-    });
-  }
+  const one = news.length === 1 ? news[0]! : null;
+  const raised = await raiseNudge(
+    ELSEWHERE_KIND,
+    one
+      ? { ...base, title: `📚 ${one.s.title}`, body: `More chapters elsewhere: ${aheadText(one.best, ownNewest(one.s), one.s.source?.sourceName ?? null)}` }
+      : {
+          ...base,
+          title: '📚 More chapters on other sources',
+          body: `${news.length} series have chapters on another source that yours does not, ${news.slice(0, 3).map(({ s }) => s.title).join(', ')} among them. Manga → More → Sources lists them.`,
+        }
+  );
+  // Switched off in Settings between the check above and now: nothing was said, so nothing is marked told.
+  if (!raised) return 0;
+  idx.nudgedAt = now;
   for (const { s, best } of news) idx.told[s.id] = best.latest!;
   touched('index');
   changes.emitChange('nudges');
@@ -989,6 +1003,11 @@ export function catalogueStatus() {
     automaticHere: !isGuest,
     autoPausedUntil: autoPausedUntil > Date.now() ? autoPausedUntil : null,
   };
+}
+
+/** The switches, as stored. */
+export function catalogueSettings(): CatalogueSettings {
+  return load().settings;
 }
 
 export function setCatalogueSettings(patch: Partial<CatalogueSettings>): CatalogueSettings {

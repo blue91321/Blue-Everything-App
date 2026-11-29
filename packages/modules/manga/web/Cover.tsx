@@ -11,8 +11,22 @@
  * list would revoke and refetch endlessly. The cache is bounded by the size of
  * your library, which is the point at which this is worth revisiting.
  */
-import { useEffect, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { coverFor } from './manga-api';
+
+/**
+ * The cover's path asking for its own width (2026-11-28): the PC makes a copy
+ * that size with a proper filter (`sizedCover`), because a 1,000px cover
+ * shrunk by the browser into a 150px tile came out jagged. Only the two
+ * routes that make one are asked; any other path is left as it is.
+ */
+export function sizedCoverPath(path: string, cssWidth: number, ratio: number): string {
+  const w = Math.ceil(cssWidth * Math.max(1, ratio));
+  if (!(w > 0)) return path;
+  if (/^\/api\/manga\/[^/?]+\/cover$/.test(path)) return `${path}?w=${w}`;
+  if (path.startsWith('/api/manga/thumb?')) return `${path}&w=${w}`;
+  return path;
+}
 
 export function Cover({
   path,
@@ -28,15 +42,18 @@ export function Cover({
 }) {
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
+  const box = useRef<HTMLElement | null>(null);
 
-  useEffect(() => {
+  // A layout effect, so the placeholder's width is measured before anything is asked for: it is the tile's.
+  useLayoutEffect(() => {
     let alive = true;
     setUrl(null);
     setFailed(false);
     // No path at all is a series MangaDex has no cover for — the placeholder is
     // the whole answer, and asking would be a guaranteed 404 per row.
     if (!path) return;
-    coverFor(path).then(
+    const width = fill ? (box.current?.getBoundingClientRect().width ?? 0) : size;
+    coverFor(sizedCoverPath(path, width, window.devicePixelRatio || 1)).then(
       (u) => alive && setUrl(u),
       () => alive && setFailed(true)
     );
@@ -54,7 +71,7 @@ export function Cover({
   if (!url) {
     const none = failed || !path;
     return (
-      <div className={`${kind} manga-cover-empty`} style={style} aria-hidden="true">
+      <div ref={(el) => void (box.current = el)} className={`${kind} manga-cover-empty`} style={style} aria-hidden="true">
         {/*
           * On the library grid, a cover that is not coming shows the title in
           * full. A shelf of a few hundred series brought in from another app,
@@ -66,5 +83,5 @@ export function Cover({
     );
   }
 
-  return <img className={kind} style={style} src={url} alt={`Cover of ${title}`} />;
+  return <img ref={(el) => void (box.current = el)} className={kind} style={style} src={url} alt={`Cover of ${title}`} />;
 }

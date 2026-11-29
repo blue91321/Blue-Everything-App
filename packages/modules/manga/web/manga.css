@@ -328,6 +328,64 @@
   font-weight: 600;
 }
 
+/* Said while any copy is still being asked: the answers above it are not all in yet (2026-11-26). */
+.manga-compare-summary.provisional {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+/* Counts still being checked, said where it cannot be missed. */
+.manga-compare-checking {
+  margin: 10px 0 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  border: 1px dashed var(--border);
+}
+
+/* Source management: what is read from first, and the sources left out as backups. */
+.manga-primary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 6px 0;
+}
+.manga-primary .btn {
+  flex: 1 1 200px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+.manga-primary .btn .meta {
+  font-weight: 400;
+}
+/* On the chosen one, in the button's own text colour: muted grey on the accent could not be read. */
+.manga-primary .btn.primary .meta {
+  color: inherit;
+  opacity: 0.85;
+}
+.manga-compare-row.excluded .manga-row-text {
+  opacity: 0.6;
+}
+/* Excluded as a backup: the button stays, lit red, and a tap puts it back. */
+.manga-exclude[aria-pressed='true'] {
+  background: var(--danger);
+  border-color: transparent;
+  color: #fff;
+  font-weight: 600;
+}
+
+/* Which other sources are further than yours (`sourceNews`). */
+.manga-compare-news {
+  margin: 10px 0 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  border-left: 3px solid var(--accent);
+  background: var(--surface-raised);
+  font-weight: 600;
+}
+
 .manga-compare-row {
   display: flex;
   flex-wrap: wrap;
@@ -335,6 +393,23 @@
   gap: 12px;
   padding: 10px 0;
   border-bottom: 1px solid var(--border);
+}
+
+/*
+ * A row's buttons share its width and wrap their words onto two lines rather
+ * than running off the screen: "Leave out as a backup" beside two others did
+ * at phone width (2026-11-26).
+ */
+.manga-compare-row .manga-row-actions {
+  max-width: 100%;
+  min-width: 0;
+}
+.manga-compare-row .manga-row-actions .btn {
+  white-space: normal;
+  flex: 0 1 auto;
+  min-width: 0;
+  line-height: 1.2;
+  text-align: center;
 }
 
 /* The source you are reading from now, so switching is a decision about it. */
@@ -2263,6 +2338,8 @@ html:has(body > .manga-reader.no-scrollbar)::-webkit-scrollbar {
   gap: 4px;
   /* So the first page can sit in the middle too, rather than against the top. */
   padding-top: var(--peek);
+  /* A slide moves it by the fraction of a pixel scrolling cannot (`placeAt`): a layer of its own from the start, not made at every flick. */
+  will-change: transform;
 }
 
 @supports (height: 100dvh) {
@@ -2464,4 +2541,93 @@ html:has(body > .manga-reader.no-scrollbar)::-webkit-scrollbar {
   .manga-linked-chapter:hover {
     background: var(--surface-raised);
   }
+}
+
+/*
+ * A chapter whose pages are out of order at the source (2026-11-23): the pages
+ * are hidden, not removed, so nothing is laid out again and Read it anyway puts
+ * them back where they were. The card is the source question's card.
+ */
+.manga-reader.pages-refused .manga-strip {
+  visibility: hidden;
+}
+
+.manga-refused {
+  border-color: var(--danger);
+}
+
+.manga-refused .manga-source-check-head {
+  flex-wrap: wrap;
+}
+
+/* The reason in full: it is what the card is for, so it wraps rather than ending in "…". */
+.manga-refused .manga-source-check-head .meta {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+/* A small turning ring: "still looking". Under reduced motion it stays, still, as a ring. */
+.manga-spinner {
+  display: inline-block;
+  width: 0.9em;
+  height: 0.9em;
+  border: 2px solid var(--muted);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  vertical-align: -0.12em;
+  animation: manga-ring-spin 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .manga-spinner {
+    animation: none;
+  }
+}
+
+.manga-looking {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Dragging the manga screens to scroll (`drag-scroll.ts`): nothing selects while the page is held. */
+body.manga-drag-scrolling,
+body.manga-drag-scrolling * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+
+/*
+ * More's four sections (`More.tsx`). Narrower tabs, so all four fit a phone:
+ * scrolled sideways, Sources sat past the edge where nobody would find it.
+ * The count beside Follow is how many need a look.
+ */
+.manga-more .tabs .tab {
+  font-size: 14px;
+  padding: 10px 8px;
+}
+
+.manga-more-count {
+  margin-left: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+/* One switch to a line: inside a card they ran on from one sentence into the next. */
+.manga-more .card > label.meta {
+  display: block;
+  margin-top: 8px;
+}
+
+/* The gear's Window / Screen / Fixed, under the size slider: equal thirds of the row. */
+.manga-reader-size {
+  margin: -4px 0 10px 36px;
+}
+
+.manga-reader-size .btn {
+  flex: 1 1 0;
+  padding: 4px 6px;
+  font-size: 13px;
 }

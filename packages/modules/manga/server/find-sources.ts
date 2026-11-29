@@ -167,7 +167,11 @@ export async function switchOne(adapter: SuwayomiAdapter, id: string, why: strin
     try {
       const { matches } = await adapter.search(query, { languages: now.readLanguages });
       answered = true;
-      for (const m of matches) if (names.has(titleKey(m.title)) && m.sourceName !== from.sourceName && m.id !== from.mangaId) seen.set(m.id, m);
+      for (const m of matches) {
+        // A source left out as a backup on Source management is never switched to.
+        if (series.excludedSources?.includes(m.sourceName)) continue;
+        if (names.has(titleKey(m.title)) && m.sourceName !== from.sourceName && m.id !== from.mangaId) seen.set(m.id, m);
+      }
     } catch {
       // Counted below if no query answered.
     }

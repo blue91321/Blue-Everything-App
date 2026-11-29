@@ -734,6 +734,28 @@ export async function removeSeries(seriesId: string): Promise<void> {
   for (const chapterId of Object.keys(m.series[seriesId]?.chapters ?? {})) await removeChapter(seriesId, chapterId);
 }
 
+/** The saved chapters already read, of one series or of every series. */
+export function readSaved(series: SavedSeries): SavedChapter[] {
+  const read = new Set(series.readChapters);
+  return Object.values(series.chapters).filter((c) => read.has(c.number));
+}
+
+/**
+ * Remove the saved chapters already read, from this device only: the Local
+ * collection on the PC is not touched. One at a time, because each removal
+ * writes the manifest it read: started together, every one read the same
+ * manifest and the last write put back the chapters the others had removed,
+ * listed as saved with their pages gone.
+ */
+export async function removeRead(seriesId?: string): Promise<number> {
+  const m = await loadManifest();
+  const targets = Object.values(m.series)
+    .filter((s) => seriesId === undefined || s.seriesId === seriesId)
+    .flatMap((s) => readSaved(s).map((c) => [s.seriesId, c.chapterId] as const));
+  for (const [sid, cid] of targets) await removeChapter(sid, cid);
+  return targets.length;
+}
+
 /* ---- keeping the copy of your reading current ---- */
 
 /**

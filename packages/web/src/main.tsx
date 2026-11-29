@@ -3,12 +3,15 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { reloadOnStaleBuild } from './stale-build';
 import { watchForErrors } from './recent-errors';
+import { watchPresses } from './press-feedback';
 import './styles.css';
 
 // Before the first render, so a screen opened straight away is covered too.
 reloadOnStaleBuild();
 // What nobody caught, kept on this device for a bug report (`recent-errors.ts`).
 watchForErrors();
+// A button that starts a request pulses until it is answered (`press-feedback.ts`).
+watchPresses();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

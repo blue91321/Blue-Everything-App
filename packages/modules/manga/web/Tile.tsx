@@ -47,7 +47,7 @@ export function Tile({
   const menu = useContextMenu(() => [
     { label: s.source ? 'Open chapters' : 'Find a source', onSelect: onOpen },
     ...(onDetails ? [{ label: 'Series details', onSelect: onDetails }] : []),
-    ...(s.source && onCompare ? [{ label: 'Other sources', onSelect: onCompare }] : []),
+    ...(s.source && onCompare ? [{ label: 'Source management', onSelect: onCompare }] : []),
     /*
       Each shelf is a line that ticks and unticks, rather than a sub-menu or a
       dialogue. Membership is many-to-many, so the question is never "which
@@ -71,7 +71,14 @@ export function Tile({
   const fresh = hasNew(s);
   const catchUp = toCatchUp(s);
   const latest = s.latestNumber;
-  const where = s.source ? sourceLabel(s.source.sourceName) : null;
+  const site = s.source ? sourceLabel(s.source.sourceName) : null;
+  /*
+   * Read from the Local collection first (Source management): that is where it
+   * is read from, so the tile says so, and the site, which is only where new
+   * chapters are found, is in the hover (2026-11-26).
+   */
+  const local = s.primary === 'kept' && s.kept === true && site !== null;
+  const where = local ? 'local collection' : site;
   // Brought in and not found yet: where it was, rather than a bare "no source".
   const whereText = where ?? (s.origin ? `was on ${s.origin.site}` : 'no source yet');
 
@@ -86,7 +93,7 @@ export function Tile({
           fresh ? `${catchUp} new chapter${catchUp === 1 ? '' : 's'}` : null,
           sourceHasNothing(s) ? 'the source has no chapters for this' : notAnswering(s) ? 'source not answering' : null,
           latest !== null && latest !== undefined ? `newest chapter ${chapterText(latest)}` : null,
-          where ? `read on ${where}` : s.origin ? `no source yet, read on ${s.origin.site} in ${s.origin.app}` : 'no source yet',
+          local ? `read from the Local collection, new chapters from ${site}` : where ? `read on ${where}` : s.origin ? `no source yet, read on ${s.origin.site} in ${s.origin.app}` : 'no source yet',
           s.error ? `last check failed: ${s.error}` : null,
         ]
           .filter(Boolean)
@@ -122,7 +129,9 @@ export function Tile({
         >
           {latest !== null && latest !== undefined ? chapterText(latest) : '–'}
         </span>
-        <span className={`manga-lib-source${where ? '' : ' none'}`}>{whereText}</span>
+        <span className={`manga-lib-source${where ? '' : ' none'}`} title={local ? `New chapters from ${site}` : undefined}>
+          {whereText}
+        </span>
       </button>
       {menu.menu}
     </>

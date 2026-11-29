@@ -23,7 +23,8 @@ import { useState, type ReactNode } from 'react';
 import { Icon } from './Icons';
 import { automaticText, QualityChoice } from './QualityChoice';
 import { automaticNow, qualityPrefs, setQualityPrefs } from './quality';
-import { BRIGHTNESS_MIN, HIDE_CHOICES, WIDTH_MIN, type ReaderMode, type ReaderPrefs } from './reader-prefs';
+import { BRIGHTNESS_MIN, HIDE_CHOICES, PAGES_PX, SCREEN_WIDTH_MIN, WIDTH_MIN, WIDTH_PX, type ReaderMode, type ReaderPrefs, type SizeBy } from './reader-prefs';
+import type { KeptChapter } from './manga-api';
 
 /**
  * One choice: a picture, a word or two, and the full sentence as its tooltip
@@ -57,6 +58,13 @@ export function ReaderSettings({
   onWrongPages,
   refetching = false,
   refetchNote = '',
+  kept = null,
+  onReplace,
+  onKeepLooking,
+  replacing = false,
+  replaceNote = '',
+  orderChecked = true,
+  onOrderCheck,
 }: {
   prefs: ReaderPrefs;
   onChange: (change: Partial<ReaderPrefs>) => void;
@@ -93,13 +101,35 @@ export function ReaderSettings({
   onWrongPages?: () => void;
   refetching?: boolean;
   refetchNote?: string;
+  /**
+   * This chapter in the Local collection, when it is there (2026-11-26): for
+   * **Replace it in the Local collection**, for one cut short or otherwise
+   * wrong. The PC looks for a copy with more pages and keeps the old one
+   * until it has one whole.
+   */
+  kept?: KeptChapter | null;
+  onReplace?: () => void;
+  /** Look again now (`false`), or stop looking (`true`). */
+  onKeepLooking?: (stop: boolean) => void;
+  replacing?: boolean;
+  replaceNote?: string;
+  /** False when this series is not checked for pages out of order (`Series.trustOrder` on the PC). */
+  orderChecked?: boolean;
+  /** Start (true) or stop checking this series for pages out of order. */
+  onOrderCheck?: (check: boolean) => void;
 }) {
   const [panel, setPanel] = useState<'main' | 'more'>('main');
   // Per device, beside the reader's own settings — see `quality.ts`.
   const [quality, setQuality] = useState(() => qualityPrefs().reading);
   const auto = automaticNow();
   const brightness = Math.round(prefs.brightness * 100);
-  const zoom = mode === 'pages' ? prefs.pagesZoom : prefs.width;
+  // The strip's share of the screen is its own number (`screenWidth`); the pages' share is `pagesZoom` either way.
+  const screenStrip = prefs.sizeBy === 'screen' && mode !== 'pages';
+  const zoom = mode === 'pages' ? prefs.pagesZoom : screenStrip ? prefs.screenWidth : prefs.width;
+  // In `fixed` the slider is pixels: the strip's width, or a page's height.
+  const fixed = prefs.sizeBy === 'fixed';
+  const px = mode === 'pages' ? PAGES_PX : WIDTH_PX;
+  const fixedValue = mode === 'pages' ? prefs.pagesPx : prefs.widthPx;
 
   if (panel === 'more') {
     return (
@@ -157,6 +187,58 @@ export function ReaderSettings({
               {refetching ? 'Fetching…' : 'Fetch this chapter again'}
             </button>
             {refetchNote && <div className="meta">{refetchNote}</div>}
+          </>
+        )}
+        {kept && onReplace && (
+          <>
+            <div className="meta" style={{ marginTop: 12 }}>
+              Cut short or broken? The Local collection keeps this chapter with {kept.pages} page{kept.pages === 1 ? '' : 's'}.
+            </div>
+            {kept.replace ? (
+              <>
+                <div className="meta">
+                  Waiting for a better copy{kept.replace.note ? `: ${kept.replace.note}.` : ', being looked for.'}
+                </div>
+                <div className="row">
+                  <button className="btn" onClick={() => onKeepLooking?.(false)}>
+                    Look again now
+                  </button>
+                  <button className="btn subtle" onClick={() => onKeepLooking?.(true)}>
+                    Stop looking
+                  </button>
+                </div>
+              </>
+            ) : (
+              <button
+                className="btn"
+                disabled={replacing}
+                onClick={onReplace}
+                title="Looks on this source's other editions, your other sources and linked servers' Local collections for a copy with more pages, and keeps it in place of this one. This one stays until then."
+              >
+                {replacing ? 'Asking…' : 'Replace it in the Local collection'}
+              </button>
+            )}
+            {kept.replaced && !kept.replace && (
+              <div className="meta">
+                Replaced {new Date(kept.replaced.at).toLocaleDateString()}: had {kept.replaced.was} pages, now from {kept.replaced.by}.
+              </div>
+            )}
+            {replaceNote && <div className="meta">{replaceNote}</div>}
+          </>
+        )}
+        {/* Only while switched off: switching it off is on the *Pages out of order* card, where the check was wrong. */}
+        {!orderChecked && onOrderCheck && (
+          <>
+            <div className="meta" style={{ marginTop: 12 }}>
+              This series isn’t checked for pages out of order.
+            </div>
+            <button
+              className="btn"
+              onClick={() => onOrderCheck(true)}
+              title="Check this series' chapters for pages out of order again, and warn when they seem to be"
+            >
+              Check it again
+            </button>
           </>
         )}
       </div>
@@ -281,20 +363,59 @@ export function ReaderSettings({
       */}
       <label
         className="manga-reader-slider"
-        title={mode === 'pages' ? "How big the pages are, against fitting the screen's height" : "How much of the screen's width the pages take"}
+        title={
+          fixed
+            ? mode === 'pages'
+              ? 'How tall a page is, in pixels'
+              : 'How wide the pages are, in pixels'
+            : `${mode === 'pages' ? 'How big the pages are, against the height' : 'How much of the width the pages take'} of the ${prefs.sizeBy === 'screen' ? 'whole screen' : 'window'}`
+        }
       >
         <Icon.zoom />
-        <input
-          type="range"
-          min={WIDTH_MIN}
-          max={100}
-          step={5}
-          value={zoom}
-          aria-label={mode === 'pages' ? 'Page size' : 'Page width'}
-          onChange={(e) => onChange(mode === 'pages' ? { pagesZoom: Number(e.target.value) } : { width: Number(e.target.value) })}
-        />
-        <span className="meta">{zoom}%</span>
+        {fixed ? (
+          <input
+            type="range"
+            min={px.min}
+            max={px.max}
+            step={px.step}
+            value={fixedValue}
+            aria-label={mode === 'pages' ? 'Page height in pixels' : 'Page width in pixels'}
+            onChange={(e) => onChange(mode === 'pages' ? { pagesPx: Number(e.target.value) } : { widthPx: Number(e.target.value) })}
+          />
+        ) : (
+          <input
+            type="range"
+            min={screenStrip ? SCREEN_WIDTH_MIN : WIDTH_MIN}
+            max={100}
+            step={screenStrip ? 1 : 5}
+            value={zoom}
+            aria-label={mode === 'pages' ? 'Page size' : 'Page width'}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              onChange(mode === 'pages' ? { pagesZoom: v } : screenStrip ? { screenWidth: v } : { width: v });
+            }}
+          />
+        )}
+        <span className="meta">{fixed ? `${fixedValue}px` : `${zoom}%`}</span>
       </label>
+      {/*
+        What the size above is measured against (`sizeBy` in reader-prefs.ts):
+        the window, as it always was, the whole screen, or a fixed size, so
+        the pages stop shrinking every time the window does.
+      */}
+      <div className="manga-reader-choices manga-reader-size" role="group" aria-label="Size the pages by">
+        {SIZE_CHOICES.map((choice) => (
+          <button
+            key={choice.id}
+            className="btn"
+            aria-pressed={prefs.sizeBy === choice.id}
+            title={choice.title}
+            onClick={() => onChange({ sizeBy: choice.id })}
+          >
+            {choice.label}
+          </button>
+        ))}
+      </div>
       <div className="manga-reader-settings-foot">
         <button
           className="btn subtle manga-reader-more"
@@ -329,6 +450,12 @@ export function ReaderSettings({
     </div>
   );
 }
+
+const SIZE_CHOICES: Array<{ id: SizeBy; label: string; title: string }> = [
+  { id: 'window', label: 'Window', title: 'A share of the window: smaller when the window is' },
+  { id: 'screen', label: 'Screen', title: 'A share of the whole screen: the same size however big the window is, while it fits' },
+  { id: 'fixed', label: 'Fixed', title: 'A number of pixels: the same size on any window and any screen, while it fits' },
+];
 
 function HideChoice({
   icon,

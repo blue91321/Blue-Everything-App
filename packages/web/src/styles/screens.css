@@ -502,3 +502,58 @@
   max-height: 320px;
   overflow: auto;
 }
+
+/*
+ * Settings → Notifications → What notifies you: one card, a heading per group,
+ * a row per kind with its count beside the name and its switch on the right.
+ * Eight cards of three grey lines each was a wall nobody could scan.
+ */
+.notify-summary {
+  margin: -2px 0 10px;
+}
+
+.notify-kinds {
+  padding: 4px 14px;
+}
+
+.notify-group + .notify-group {
+  border-top: 1px solid var(--border);
+}
+
+.notify-group-name {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  padding: 12px 0 2px;
+}
+
+.notify-kind {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+}
+
+.notify-kind + .notify-kind {
+  border-top: 1px solid var(--border);
+}
+
+.notify-kind-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+  font-weight: 500;
+  margin-bottom: 2px;
+}
+
+.notify-kind.off .notify-kind-name {
+  color: var(--muted);
+}
+
+.notify-foot {
+  margin-top: 6px;
+}

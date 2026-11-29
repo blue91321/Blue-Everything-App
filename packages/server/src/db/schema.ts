@@ -405,6 +405,12 @@ export const nudges = sqliteTable(
     pushToPhone: integer('push_to_phone').notNull().default(1),
     /** The popup title's colour, `#rrggbb`, from a blueprint's "Nudge me". Null is the app's accent. */
     accent: text('accent'),
+    /**
+     * Which part of the app raised it: `habit`, `task`, `other`, or a package's
+     * own (`manga-release`, `calendar`…), from `raiseNudge`. Settings →
+     * Notifications counts by it and switches by it. Null on older rows.
+     */
+    kind: text('kind'),
     state: text('state').notNull().default('pending'),
     snoozeUntil: integer('snooze_until'),
     deliveredAt: integer('delivered_at'),
@@ -730,6 +736,18 @@ export const settings = sqliteTable('settings', {
    */
   gameDetectionEnabled: integer('game_detection_enabled').notNull().default(1),
   /**
+   * Whether the agent may look at what is on the screen: the window in front,
+   * its title, and which games are running. Asked in onboarding, for everyone,
+   * since a friend here for the reader may not want it.
+   *
+   * Off, the agent stops reading the foreground window and scanning processes,
+   * and the server stores no window name or title even if an older agent sends
+   * one. What is left is whether you are at the PC (idle time, sound, Windows'
+   * Do Not Disturb), which is what sends a reminder to the phone when you are
+   * away. Game detection is off with it, whatever its own switch says.
+   */
+  noticeActivity: integer('notice_activity').notNull().default(1),
+  /**
    * Whether a running game blocks nudges by default.
    *
    * Off is the behaviour this app was built around: `in-game` is not a moment,
@@ -767,6 +785,12 @@ export const settings = sqliteTable('settings', {
    * Empty is the default and means the lists are whole.
    */
   hiddenProviders: text('hidden_providers').notNull().default('[]'),
+  /**
+   * The kinds of nudge switched off whose package has no switch of its own
+   * (`nudge-kinds.ts`). A JSON array of ids, opaque to core like
+   * `hidden_providers`, since most ids belong to packages.
+   */
+  nudgeKindsOff: text('nudge_kinds_off').notNull().default('[]'),
 
   /**
    * What sits in the Dashboard's side column, if anything.

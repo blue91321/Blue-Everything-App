@@ -175,6 +175,7 @@ export const updateSettingsSchema = z.object({
   drawerBreakpoint: z.number().int().min(600).max(2400).optional(),
   drawerDocked: z.boolean().optional(),
   gameDetectionEnabled: z.boolean().optional(),
+  noticeActivity: z.boolean().optional(),
   interruptDuringGames: z.boolean().optional(),
   overlayPlacement: overlayPlacementSchema.optional(),
   /** Device name of the screen to anchor to; null follows the mouse. */

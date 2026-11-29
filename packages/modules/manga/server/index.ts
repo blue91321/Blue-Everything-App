@@ -42,7 +42,7 @@ import { DEFAULT_BASE_URL } from './suwayomi.js';
 import { suwayomiProcess, portOf, whenSuwayomiUp } from './process.js';
 import { fillTags } from './tags.js';
 import { updateExtensionsIfDue } from './setup.js';
-import { mendDuplicates, mendEditions, sweepArchive } from './archive.js';
+import { keptMangaIds, mendDuplicates, mendEditions, reviewKept, sweepArchive } from './archive.js';
 import { dropDuplicateCopies } from './page-cache.js';
 import { retitleFromSource } from './titles.js';
 import { peerMangaRoutes } from './routes/peers.js';
@@ -59,8 +59,14 @@ import { catalogueRoutes } from './routes/catalogue.js';
 import { catalogueSweep, flushCatalogue } from './catalogue.js';
 import { configureSuwayomiFlare, stopFlare, stopLeftover } from './flaresolverr.js';
 import { autoSwitch } from './find-sources.js';
+import { promoteFullyKept } from './primary.js';
+import { warmCovers } from './cover-cache.js';
+import { fetchCover } from './mangadex.js';
+import { registerMangaNudgeKinds } from './nudge-kinds.js';
 
 export async function routes(app: FastifyInstance): Promise<void> {
+  // What Settings → Notifications lists for manga, with manga's own two switches.
+  await registerMangaNudgeKinds();
   /*
    * A friend's copy fetches pages through the host (`/api/manga/host/page`),
    * so a page the host or another copy is already fetching is fetched once.
@@ -104,6 +110,20 @@ export async function routes(app: FastifyInstance): Promise<void> {
     if (twice.length > 0) app.log.info({ chapters: twice }, 'manga: kept chapters that were another chapter, fetching again');
     const cached = dropDuplicateCopies();
     if (cached.length > 0) app.log.info({ chapters: cached }, 'manga: cached chapters that were another chapter, dropped');
+    /*
+     * Kept chapters that are not the chapter: a site's placeholder picture,
+     * or pages out of order (`refusal`), kept before chapters were checked as
+     * they were kept. In the background, once per chapter; those refused are
+     * fetched again, and from another source if this one still sends them so.
+     */
+    void reviewKept().then(
+      (refused) => {
+        if (refused.length === 0) return;
+        app.log.info({ refused: refused.length, first: refused.slice(0, 5) }, 'manga: kept chapters refused, fetching again');
+        workArchive();
+      },
+      (error: unknown) => app.log.warn({ err: error }, 'manga: reviewing kept chapters failed')
+    );
   }
 
   /*
@@ -178,6 +198,21 @@ export async function routes(app: FastifyInstance): Promise<void> {
        * list before it asks anything.
        */
       await sweepArchive(archiveTools());
+      // A series whose every chapter is now kept is read from the Local collection first (`primary.ts`).
+      promoteFullyKept();
+      // Library covers kept on this PC ahead of the screen (`cover-cache.ts`); a source's only while Suwayomi is up.
+      {
+        const store = read();
+        const up = !store.manageSuwayomi || suwayomiProcess.state.state === 'running';
+        const url = up ? effectiveUrl(store, DEFAULT_BASE_URL) : null;
+        // The Local collection's first, then favourites: the shelves most often opened.
+        const kept = keptMangaIds();
+        const rank = (x: (typeof store.series)[number]) => (x.source && kept.has(x.source.mangaId) ? 0 : x.favourite ? 1 : 2);
+        await warmCovers([...store.series].sort((a, b) => rank(a) - rank(b)), url, async (coverUrl) => {
+          const got = await fetchCover(coverUrl);
+          return { body: Buffer.from(got.body), contentType: got.contentType };
+        });
+      }
       // The Local collection's own rules: favourites, and what you rated highly.
       await autoKeep();
       workArchive();

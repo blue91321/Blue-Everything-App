@@ -73,6 +73,10 @@ export type SeriesSummary = {
   source: { adapter: string; sourceName: string; title: string; mangaId: string } | null;
   /** Your verdicts on sources that claimed to be ahead — see `SourceReview`. */
   reviews: Series['reviews'];
+  /** Where it is read from first, when chosen or set by itself: see `Series.primary`. */
+  primary: 'kept' | 'source' | null;
+  /** Sources left out as backups: see `Series.excludedSources`. */
+  excludedSources: string[];
   /** Brought in from another app, and read on which site there. Absent otherwise. */
   origin?: { app: string; site: string };
   /** Genres from the source. Absent until asked. */
@@ -223,6 +227,8 @@ export function seriesSummary(series: Series): SeriesSummary {
     watching,
     source: series.source,
     reviews: series.reviews,
+    primary: series.primary ?? null,
+    excludedSources: series.excludedSources ?? [],
     ...(series.origin ? { origin: { app: series.origin.app, site: series.origin.site } } : {}),
     ...(series.tags ? { tags: series.tags } : {}),
     notWatchingBecause: watching

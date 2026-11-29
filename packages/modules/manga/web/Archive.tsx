@@ -82,6 +82,17 @@ function Row({ series, onChanged, onHost }: { series: ArchiveProgress; onChanged
             Chapter {w.number} is kept as the whole of chapter {w.whole} from {w.sourceName}, which has it in one
           </span>
         ))}
+        {(series.replacing ?? []).map((r) => (
+          <span className="meta warn" key={`r${r.number}`}>
+            Chapter {r.number} ({r.pages} page{r.pages === 1 ? '' : 's'}) is waiting for a better copy
+            {r.note ? `: ${r.note}` : ', being looked for'}
+          </span>
+        ))}
+        {(series.replaced ?? []).map((r) => (
+          <span className="meta" key={`d${r.number}`}>
+            Chapter {r.number} replaced on {new Date(r.at).toLocaleDateString()}: {r.was} pages to {r.pages}, from {r.by}
+          </span>
+        ))}
         {(series.fromElsewhere ?? []).map((f) => (
           <span className="meta" key={f.sourceName}>
             {f.count} chapter{f.count === 1 ? '' : 's'} from {f.sourceName}, where this source would not give {f.count === 1 ? 'it' : 'them'} whole
@@ -215,7 +226,7 @@ export function CollectionRulesCard() {
           <p className="meta">Added to the Local collection by themselves, every chapter, as "Keep every chapter in the Local collection" does:</p>
           <label className="row" style={{ gap: 8 }}>
             <input type="checkbox" checked={r.autoKeepFavourites} onChange={(e) => void set({ autoKeepFavourites: e.target.checked })} />
-            <span>Every favourite</span>
+            <span>Every favorite</span>
           </label>
           <label className="row" style={{ gap: 8 }}>
             <input

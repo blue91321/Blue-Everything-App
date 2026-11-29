@@ -12,17 +12,31 @@
  * changes made anywhere, not only here, since an editor on the PC changes what
  * the next start runs just the same.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '@app/api';
 import type { FeatureViewProps } from '@app/features/index';
 import { useAsync } from '@app/useAsync';
 import { Editor, type Jump } from './Editor';
 import { code, type CodeFile, type OpenedFile, type Part, type Problem } from './code-api';
 import { diffLines, languageOf } from './highlight';
+import { canRead } from './block-languages';
 import './code.css';
 
 const OPEN_FOLDERS = 'code.open-folders';
 const LAST_FILE = 'code.last-file';
+/** Whether a file opens as text or as blocks, per device: the last one chosen. */
+const SHOWN_AS = 'code.shown-as';
+
+/** The blocks view, and the parser it needs, are fetched only when it is first chosen. */
+const Blocks = lazy(() => import('./Blocks'));
+
+function readShownAs(): 'edit' | 'blocks' {
+  try {
+    return localStorage.getItem(SHOWN_AS) === 'blocks' ? 'blocks' : 'edit';
+  } catch {
+    return 'edit';
+  }
+}
 
 function readSet(key: string): Set<string> {
   try {
@@ -102,7 +116,7 @@ export default function Code({ local, focus, onFocused }: FeatureViewProps) {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState(false);
   const [jump, setJump] = useState<Jump | null>(null);
-  const [view, setView] = useState<'edit' | 'changes'>('edit');
+  const [view, setView] = useState<'edit' | 'changes' | 'blocks'>('edit');
   const [committed, setCommitted] = useState<{ path: string; text: string | null } | null>(null);
   const [restarting, setRestarting] = useState(false);
   /** On a phone, the tree instead of the map. Two columns show both. */
@@ -158,7 +172,7 @@ export default function Code({ local, focus, onFocused }: FeatureViewProps) {
     setOpening(path);
     setOpenError('');
     setNotice(null);
-    setView('edit');
+    setView(at || !canRead(languageOf(path)) ? 'edit' : readShownAs());
     try {
       const file = await code.open(path);
       setOpen({ file, draft: file.text ?? '' });
@@ -246,6 +260,25 @@ export default function Code({ local, focus, onFocused }: FeatureViewProps) {
       setNotice({ kind: 'error', message: error instanceof Error ? error.message : String(error) });
     }
   };
+
+  const showAs = (as: 'edit' | 'blocks') => {
+    setView(as);
+    try {
+      localStorage.setItem(SHOWN_AS, as);
+    } catch {
+      // not remembered; the next file opens as text
+    }
+  };
+
+  const draftChanged = useCallback((draft: string) => {
+    setOpen((now) => (now ? { ...now, draft } : now));
+    setNotice((now) => (now?.kind === 'saved' ? null : now));
+  }, []);
+
+  const jumpToLine = useCallback((line: number) => {
+    setView('edit');
+    setJump({ line, column: 1, at: Date.now() });
+  }, []);
 
   const restartNow = async () => {
     if (dirty && !confirm('Restart without saving your changes to this file?')) return;
@@ -347,9 +380,19 @@ export default function Code({ local, focus, onFocused }: FeatureViewProps) {
                 <span className="meta code-path">{file.path}</span>
               </div>
               <div className="code-actions">
+                {file.text !== null && canRead(language) && view !== 'changes' && (
+                  <div className="code-as" role="group" aria-label="Show this file as">
+                    <button type="button" className={`btn${view === 'edit' ? ' primary' : ''}`} aria-pressed={view === 'edit'} onClick={() => showAs('edit')}>
+                      Text
+                    </button>
+                    <button type="button" className={`btn${view === 'blocks' ? ' primary' : ''}`} aria-pressed={view === 'blocks'} onClick={() => showAs('blocks')}>
+                      Blocks
+                    </button>
+                  </div>
+                )}
                 {data.source === 'git' && file.text !== null && (
                   <>
-                    <button type="button" className="btn" onClick={() => (view === 'changes' ? setView('edit') : void showChanges())}>
+                    <button type="button" className="btn" onClick={() => (view === 'changes' ? setView(canRead(language) ? readShownAs() : 'edit') : void showChanges())}>
                       {view === 'changes' ? 'Back to editing' : 'What changed'}
                     </button>
                     {!readOnly && (status === 'changed' || (dirty && status !== 'new')) && (
@@ -383,6 +426,10 @@ export default function Code({ local, focus, onFocused }: FeatureViewProps) {
               <p className="meta">{file.why}</p>
             ) : diff ? (
               <Changes lines={diff} isNew={committed?.text === null} />
+            ) : view === 'blocks' && language && canRead(language) ? (
+              <Suspense fallback={<p className="meta">Reading the file as blocks…</p>}>
+                <Blocks text={open.draft} language={language} readOnly={readOnly} onJump={jumpToLine} onChange={draftChanged} />
+              </Suspense>
             ) : (
               <Editor
                 text={open.draft}

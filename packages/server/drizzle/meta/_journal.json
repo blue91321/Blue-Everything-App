@@ -393,6 +393,20 @@
       "when": 1786150711000,
       "tag": "0055_sound_volume",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "6",
+      "when": 1786237111000,
+      "tag": "0056_notice_activity",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "6",
+      "when": 1786323511000,
+      "tag": "0057_nudge_kinds",
+      "breakpoints": true
     }
   ]
 }

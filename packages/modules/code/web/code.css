@@ -443,3 +443,19 @@
 .code-diff-line.removed {
   background: color-mix(in srgb, var(--danger) 16%, transparent);
 }
+
+/* Text or blocks: one choice, drawn as two halves of one button. */
+.code-as {
+  display: inline-flex;
+}
+
+.code-as > .btn:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.code-as > .btn:last-child {
+  margin-left: -1px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}

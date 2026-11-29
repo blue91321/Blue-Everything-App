@@ -5,7 +5,7 @@
  * route; split into files, they are module functions here. The logger is the
  * server's, handed over by `useLogger` when the routes are registered.
  */
-import { changes, config, isGuest, readHostKey } from '@everything/server/module-api';
+import { changes, config, freshPeer, isGuest, linkedPeers, peerJson, readHostKey } from '@everything/server/module-api';
 import { testByManga } from '../test-source.js';
 import { read, type Glimpse, type Series, type Store } from '../library.js';
 import { thumbPath } from '../present.js';
@@ -19,9 +19,10 @@ import {
   startArchive,
   type ArchiveTools,
   type ChapterToArchive,
+  type Replacement,
 } from '../archive.js';
 import { titleKey } from '../titles.js';
-import { peerCopyTools } from '../peer-reading.js';
+import { peerCopyTools, peerPages, SUWAYOMI_ID } from '../peer-reading.js';
 import { nameKeys, namesFor } from '../names.js';
 import type { FastifyBaseLogger } from 'fastify';
 
@@ -128,7 +129,7 @@ export function mangaIdFor(store: Store, id: string): string | null {
 export async function chapterElsewhere(
   store: Store,
   url: string,
-  series: { title: string; altTitles: string[]; source: Series['source'] },
+  series: { title: string; altTitles: string[]; source: Series['source']; excluded?: readonly string[] },
   wanted: number,
   around: number[],
   orWhole = false
@@ -155,6 +156,8 @@ export async function chapterElsewhere(
   const candidates = matches
     .filter((m) => names.has(titleKey(m.title)))
     .filter((m) => !(own && m.sourceName === own.sourceName && m.id === own.mangaId))
+    // Sources left out as backups on Source management (`Series.excludedSources`).
+    .filter((m) => !series.excluded?.includes(m.sourceName))
     .slice(0, 6);
 
   type Option = {
@@ -418,7 +421,7 @@ export function archiveTools(): ArchiveTools & { chapters: (mangaId: string) => 
       const found = await chapterElsewhere(
         store,
         url,
-        { title: series.title, altTitles: row?.altTitles ?? [], source: series.source },
+        { title: series.title, altTitles: row?.altTitles ?? [], source: series.source, excluded: row?.excludedSources },
         number,
         around,
         true
@@ -435,7 +438,91 @@ export function archiveTools(): ArchiveTools & { chapters: (mangaId: string) => 
         ? { sourceName: best.sourceName, chapterId: best.chapterId, ...(best.whole ? { whole: Math.floor(number) } : {}) }
         : null;
     },
+    // A kept chapter flagged to be replaced: see `replaceChapter` in archive.ts.
+    replacements: async (series, chapter, kept) => {
+      const url = await connect();
+      return replacementsFor(url, series, chapter, kept);
+    },
   };
+}
+
+/** How many copies of one kind are asked for their page lists: each is a request to a site. */
+const REPLACEMENTS_ASKED = 6;
+
+/**
+ * Every copy of a kept chapter that could replace it, with its page list
+ * (2026-11-26). Three places, in this order, each best-effort:
+ *
+ * 1. **The series' own source**, asked afresh: the same entry (a site may have
+ *    finished posting it since), and its other editions of the number (an
+ *    aggregator lists one per group: Atsumaru has five of Prismatic Mage 104,
+ *    from 13 to 45 pages, where the one kept had 4).
+ * 2. **Your other sources**, as "read from another source" finds them
+ *    (`chapterElsewhere`): the same series by name, the chapter by number.
+ * 3. **Linked servers' Local collections**, for one sharing copies: a series
+ *    kept there by the same name, and the chapter in it, asked for its page
+ *    list only when it has more pages than the one kept here.
+ */
+export async function replacementsFor(
+  url: string | null,
+  series: { seriesId: string; title: string; source: Series['source'] },
+  chapter: { number: number; chapterId: string; sameAs: string[] },
+  kept: number
+): Promise<Replacement[]> {
+  const out: Replacement[] = [];
+  const store = read();
+  const row = store.series.find((x) => x.id === series.seriesId);
+  const own = series.source;
+  if (url && own) {
+    const adapter = new SuwayomiAdapter(url);
+    const list = await adapter.chapters(own.mangaId, true).catch(() => []);
+    const editions = list.filter((c) => c.number === chapter.number);
+    if (!editions.some((c) => c.id === chapter.chapterId)) editions.unshift({ id: chapter.chapterId, number: chapter.number, name: '', uploadedAt: null, scanlator: null });
+    for (const e of editions.slice(0, REPLACEMENTS_ASKED)) {
+      const paths = await adapter.pages(e.id).catch(() => [] as string[]);
+      if (paths.length === 0) continue;
+      out.push({
+        label: e.scanlator ? `${own.sourceName}, ${e.scanlator}'s edition` : own.sourceName,
+        pages: paths.length,
+        own: true,
+        from: { sourceName: own.sourceName, chapterId: e.id },
+        paths,
+        ...(e.id !== chapter.chapterId ? { edition: e.id } : {}),
+      });
+    }
+    const found = await chapterElsewhere(store, url, { title: series.title, altTitles: row?.altTitles ?? [], source: own, excluded: row?.excludedSources }, chapter.number, []).catch(() => ({ options: [] }));
+    for (const o of found.options.filter((x) => !x.whole).slice(0, REPLACEMENTS_ASKED)) {
+      const paths = await adapter.pages(o.chapterId).catch(() => [] as string[]);
+      if (paths.length === 0) continue;
+      out.push({ label: o.sourceName, pages: paths.length, own: false, from: { sourceName: o.sourceName, chapterId: o.chapterId }, paths });
+    }
+  }
+
+  // Linked servers' collections, by every name the series goes by.
+  const keys = nameKeys([series.title, own?.title, ...(row?.altTitles ?? [])].filter((x): x is string => !!x));
+  for (const link of linkedPeers()) {
+    const fresh = await freshPeer(link.id);
+    if (!fresh?.theirs?.share.collection || !fresh.theirs.share.copy) continue;
+    const listed = await peerJson<{ series?: unknown }>(fresh, '/api/peer/manga/collection', { timeoutMs: 20_000 });
+    if ('error' in listed || !Array.isArray(listed.series)) continue;
+    const theirs = listed.series
+      .map((x) => x as { mangaId?: unknown; title?: unknown; sourceName?: unknown })
+      .filter((x) => typeof x.mangaId === 'string' && SUWAYOMI_ID.test(x.mangaId) && typeof x.title === 'string' && keys.has(titleKey(x.title)));
+    for (const t of theirs.slice(0, 3)) {
+      const got = await peerJson<{ chapters?: unknown }>(fresh, `/api/peer/manga/collection/chapters?manga=${t.mangaId as string}`, { timeoutMs: 20_000 });
+      if ('error' in got || !Array.isArray(got.chapters)) continue;
+      const hit = got.chapters
+        .map((c) => c as { chapterId?: unknown; number?: unknown; pages?: unknown })
+        .find((c) => c.number === chapter.number && typeof c.chapterId === 'string' && SUWAYOMI_ID.test(c.chapterId) && typeof c.pages === 'number' && c.pages > kept);
+      if (!hit) continue;
+      const of = { id: fresh.id, name: fresh.name, mangaId: t.mangaId as string, sourceName: typeof t.sourceName === 'string' ? t.sourceName.slice(0, 80) : '' };
+      const paths = await peerPages(fresh.id, of.mangaId, hit.chapterId as string, 'copy').catch(() => [] as string[]);
+      if (paths.length === 0) continue;
+      const label = `${fresh.name}'s Local collection${of.sourceName ? ` (from ${of.sourceName})` : ''}`;
+      out.push({ label, pages: paths.length, own: false, from: { sourceName: label, chapterId: hit.chapterId as string, peer: of }, paths });
+    }
+  }
+  return out;
 }
 
 /** Nudge the worker, never awaited: a caller should not wait on a download. */

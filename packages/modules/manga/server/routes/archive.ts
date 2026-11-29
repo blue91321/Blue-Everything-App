@@ -7,14 +7,18 @@ import type { FastifyInstance } from 'fastify';
 import { isGuest } from '@everything/server/module-api';
 import { read, write } from '../library.js';
 import { SourceError } from '../sources.js';
+import { forgetKeptPrimary } from '../primary.js';
 import { existsSync, mkdirSync, readdirSync, renameSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import {
   diskUsage,
   archiveRoot,
   DEFAULT_ARCHIVE_ROOT,
+  flagReplacement,
   isArchived,
+  keptChapterInfo,
   keptEntry,
+  unflagReplacement,
   keptSeries,
   isRunning as archiveRunning,
   overview as archiveOverview,
@@ -219,7 +223,55 @@ export function archiveRoutes(app: FastifyInstance): void {
     if (isGuest) return reply.code(403).send({ error: "Only the host stops keeping a series, since every copy reads what's kept." });
     const mangaId = mangaIdFor(read(), id);
     if (!isArchived(id, mangaId)) return reply.code(404).send({ error: 'this series is not archived' });
-    return stopArchive(id, { deleteFiles: files === 'delete', mangaId });
+    const stopped = stopArchive(id, { deleteFiles: files === 'delete', mangaId });
+    // Read from its source again: the collection no longer keeps up with it.
+    forgetKeptPrimary(id);
+    return stopped;
+  });
+
+  /*
+   * A kept chapter, by number (2026-11-26): whether it is in the Local
+   * collection, how many pages, and whether it is waiting for a better copy.
+   * Asked by the reader, which offers to replace one cut short.
+   */
+  app.get('/api/manga/:id/kept/chapter', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const number = Number((request.query as { number?: string }).number);
+    if (!Number.isFinite(number)) return reply.code(400).send({ error: 'which chapter?' });
+    // A friend's copy reads the host's collection but does not change it, so it is not offered there.
+    if (isGuest) return { kept: null };
+    return { kept: keptChapterInfo(id, number, mangaIdFor(read(), id)) };
+  });
+
+  /**
+   * Replace a kept chapter with a better copy: cut short, or otherwise wrong.
+   * The kept copy is served until one with more pages is kept whole in its
+   * place (`replaceChapter` in archive.ts). `from` is the copy the reader has
+   * open from another source, taken as it is; without it the worker looks.
+   */
+  app.post('/api/manga/:id/kept/replace', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (isGuest) return reply.code(403).send({ error: "The Local collection is the host's, so only the host replaces what is in it." });
+    const body = (request.body ?? {}) as { number?: unknown; from?: { sourceName?: unknown; chapterId?: unknown } };
+    const number = typeof body.number === 'number' && Number.isFinite(body.number) ? body.number : null;
+    if (number === null) return reply.code(400).send({ error: 'which chapter?' });
+    const from =
+      body.from && typeof body.from.chapterId === 'string' && /^\d{1,20}$/.test(body.from.chapterId) && typeof body.from.sourceName === 'string'
+        ? { sourceName: body.from.sourceName.slice(0, 80), chapterId: body.from.chapterId }
+        : undefined;
+    if (!flagReplacement(id, number, mangaIdFor(read(), id), from)) return reply.code(404).send({ error: 'that chapter is not in the Local collection' });
+    workArchive();
+    return { kept: keptChapterInfo(id, number, mangaIdFor(read(), id)) };
+  });
+
+  /** Stop looking for a better copy; the one kept stays. */
+  app.delete('/api/manga/:id/kept/replace', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (isGuest) return reply.code(403).send({ error: "The Local collection is the host's." });
+    const number = Number((request.query as { number?: string }).number);
+    if (!Number.isFinite(number)) return reply.code(400).send({ error: 'which chapter?' });
+    unflagReplacement(id, number, mangaIdFor(read(), id));
+    return { kept: keptChapterInfo(id, number, mangaIdFor(read(), id)) };
   });
 
   /** Work the queue now, rather than waiting for the sweep. */

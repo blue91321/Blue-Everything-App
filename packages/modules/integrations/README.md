@@ -16,5 +16,5 @@ screen.
 | `web/integrations-api.ts` | Its client. `web/integrations.css` has its styles. |
 
 The list of services and what each can do is `packages/shared/src/integrations.ts`.
-`npm run integrations-check -w @everything/server` proves the rules. CLAUDE.md,
+`npm run integrations-check -w @everything/server` proves the rules. [CLAUDE.md](CLAUDE.md) in this folder,
 "App integrations", says why each service works the way it does.

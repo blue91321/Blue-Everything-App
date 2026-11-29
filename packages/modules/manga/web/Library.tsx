@@ -93,7 +93,7 @@ const SHOW_LABEL: Record<Show, string> = {
    * leave on, so it sits next to All rather than at the end of a row of
    * problems.
    */
-  starred: 'Favourites',
+  starred: 'Favorites',
   /*
    * Kept on the PC, every chapter, by "Keep every chapter on the PC": the
    * series that are still here when their site is not. Shared by every copy on
@@ -215,7 +215,7 @@ export function Library({
       },
     },
     {
-      label: `${favFirst ? '☑' : '☐'} Favourites on top`,
+      label: `${favFirst ? '☑' : '☐'} Favorites on top`,
       onSelect: () => {
         setFavFirst(!favFirst);
         keep(FAV_FIRST_KEY, favFirst ? '0' : '1');
@@ -383,7 +383,7 @@ export function Library({
         {hiding ? ` · ${series.length - shown.length} put away` : ''}
         {fresh > 0 ? ` · ${fresh} with new chapters` : ''} · {SORT_LABEL[sort].toLowerCase()}
         {newFirst ? ', new on top' : ''}
-        {favFirst ? ', favourites on top' : ''}
+        {favFirst ? ', favorites on top' : ''}
       </p>
       {show === 'broken' && shown.length > 0 && (
         <p className="meta">

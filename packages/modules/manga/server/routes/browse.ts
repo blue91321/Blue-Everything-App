@@ -5,7 +5,7 @@
  */
 import type { FastifyInstance } from 'fastify';
 import { PageFetchError, sharedPage } from '../page-fetch.js';
-import { compressCached, originalSizeHeader, qualityFrom } from '../compress.js';
+import { compressCached, coverWidth, originalSizeHeader, qualityFrom } from '../compress.js';
 import { search, type Candidate } from '../mangadex.js';
 import { readSeries } from '../mangaupdates.js';
 import {
@@ -36,6 +36,7 @@ import { tagsForLevel, withoutTags } from '../mature.js';
 import { retitleFromSource } from '../titles.js';
 import { COVER_CACHE, present } from './shared.js';
 import { isTestSourceId } from '../test-source.js';
+import { keptCover, sizedCover } from '../cover-cache.js';
 
 export function browseRoutes(app: FastifyInstance): void {
   /* ---- browsing ---- */
@@ -339,19 +340,35 @@ export function browseRoutes(app: FastifyInstance): void {
    * this would be an open proxy to anything the server can reach.
    */
   app.get('/api/manga/thumb', async (request, reply) => {
-    const { p } = request.query as { p?: string };
+    const { p, w } = request.query as { p?: string; w?: string };
     if (!p || !THUMB_PATH.test(p)) return reply.code(400).send({ error: 'not a cover' });
-    const ctx = await ready();
-    if ('error' in ctx) return reply.code(ctx.code).send({ error: ctx.error });
-    try {
+    const fetchIt = async () => {
+      const ctx = await ready();
+      if ('error' in ctx) throw new Error(ctx.error);
       const response = await fetch(`${ctx.url}${p}`, { signal: AbortSignal.timeout(30_000) });
-      if (!response.ok) return reply.code(502).send({ error: `the source answered ${response.status}` });
-      return reply
-        .header('content-type', response.headers.get('content-type') ?? 'image/jpeg')
-        .header('cache-control', COVER_CACHE)
-        .send(Buffer.from(await response.arrayBuffer()));
-    } catch {
-      return reply.code(502).send({ error: 'could not fetch the cover' });
+      if (!response.ok) throw new Error(`the source answered ${response.status}`);
+      return { body: Buffer.from(await response.arrayBuffer()), contentType: response.headers.get('content-type') ?? 'image/jpeg' };
+    };
+    try {
+      /*
+       * A series in the library: from the copy kept on this PC, with no
+       * Suwayomi to wake (`cover-cache.ts`). Anything else, a Browse result,
+       * is fetched as before and not kept.
+       */
+      const mangaId = /\/manga\/(\d+)\//.exec(p)?.[1] ?? '';
+      const store = read();
+      const inLibrary = [...store.series, ...store.glimpses].some((s) => s.source?.mangaId === mangaId);
+      // Shrunk to the tile's width only when kept: a Browse result's copy is not kept, and making it on every visit would cost the PC each time.
+      const cover = inLibrary
+        ? await sizedCover(
+            `thumb:${mangaId}`,
+            await keptCover(`thumb:${mangaId}`, fetchIt, () => !store.manageSuwayomi || suwayomiProcess.state.state === 'running'),
+            coverWidth(w)
+          )
+        : await fetchIt();
+      return reply.header('content-type', cover.contentType).header('cache-control', COVER_CACHE).send(cover.body);
+    } catch (error) {
+      return reply.code(502).send({ error: error instanceof Error ? error.message : 'could not fetch the cover' });
     }
   });
 

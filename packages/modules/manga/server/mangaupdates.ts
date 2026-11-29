@@ -122,3 +122,26 @@ export async function readSeries(muId: number): Promise<SeriesReading> {
 }
 
 export const CREDIT = 'Release dates from MangaUpdates.';
+
+/**
+ * The scanlation groups MangaUpdates lists for a series, by name: who might
+ * post it on a site of their own (2026-11-26, for the sources that might have
+ * a series). Asked on demand and kept a day in memory, as their policy asks.
+ */
+const groupsCache = new Map<number, { at: number; names: string[] }>();
+export async function groupsOf(muId: number): Promise<string[]> {
+  const had = groupsCache.get(muId);
+  if (had && Date.now() - had.at < 24 * 60 * 60 * 1000) return had.names;
+  const response = await fetch(`${BASE}/series/${muId}/groups`, {
+    headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) throw new MangaUpdatesError(`MangaUpdates answered ${response.status}`);
+  const body = (await response.json()) as { group_list?: unknown };
+  const names = (Array.isArray(body.group_list) ? body.group_list : [])
+    .map((g) => (g as { name?: unknown }).name)
+    .filter((n): n is string => typeof n === 'string' && n.trim().length > 0)
+    .slice(0, 40);
+  groupsCache.set(muId, { at: Date.now(), names });
+  return names;
+}

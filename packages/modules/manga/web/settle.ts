@@ -12,10 +12,17 @@
  *
  * Which sheet: the one nearest where the same flick would have stopped on its
  * own (`NATURAL_PER_SPEED`, iOS's own deceleration, as `glide.ts`), of those
- * ahead that it can reach with friction lowered no further than taking
- * `MAX_MS`. Never one behind the way it was thrown. A flick too weak to reach
- * any, or a release that was barely moving, settles on whichever is nearest,
- * from rest.
+ * ahead that it can reach with friction changed within bounds: lowered no
+ * further than taking `MAX_MS` (twice as far as it would have gone), raised no
+ * further than `MORE_FRICTION` times (a third as far). Never one behind the way
+ * it was thrown.
+ *
+ * **And otherwise nothing is chosen** (2026-11-24): a release barely moving, or
+ * a flick no sheet is in reach of, slides on as it would anywhere (the strip's
+ * own momentum) and stops where it stops. It used to settle on the nearest
+ * sheet from rest, which pulled the page back to the middle after every small
+ * adjustment made by hand. Reported as being "magnetted back": the point is to
+ * change the friction of a scroll, not to move the page by itself.
  *
  * No imports, like `glide.ts` and `magnet.ts`, so `manga-check` asks it.
  */
@@ -39,6 +46,9 @@ export const MAX_MS = 2000;
 /** The shortest a slide takes, so a tiny correction still moves rather than jumps. ms. */
 export const MIN_MS = 120;
 
+/** The most friction may be raised: a sheet nearer than a third of the natural distance is not landed on. */
+export const MORE_FRICTION = 3;
+
 const clamp = (y: number, max: number) => Math.max(0, Math.min(max, y));
 
 /** How long friction takes to bring a slide at `velocity` to rest exactly `distance` on: 2d/v. Infinity the wrong way. */
@@ -51,18 +61,20 @@ export function frictionTime(distance: number, velocity: number): number {
 /**
  * Where a release at `velocity` (px per ms, positive downwards) from `from`
  * comes to rest, given where the screen sits with each page in its middle.
- * Null when there is nowhere to go.
+ * Null to leave it to its own momentum: let go too slowly to be a flick, or
+ * no sheet ahead within reach.
  */
 export function settleTarget(stops: readonly number[], from: number, velocity: number, max: number): number | null {
+  if (Math.abs(velocity) < SLOW_SPEED) return null;
   const spots = stops.map((s) => clamp(s, max));
-  if (spots.length === 0) return null;
+  const reach = Math.abs(velocity) * NATURAL_PER_SPEED;
   const natural = clamp(from + velocity * NATURAL_PER_SPEED, max);
-  const nearest = (pool: number[], to: number) => pool.reduce((best, s) => (Math.abs(s - to) < Math.abs(best - to) ? s : best));
-  if (Math.abs(velocity) >= SLOW_SPEED) {
-    const ahead = spots.filter((s) => (s - from) * Math.sign(velocity) > SETTLED_PX && frictionTime(s - from, velocity) <= MAX_MS);
-    if (ahead.length > 0) return nearest(ahead, natural);
-  }
-  return nearest(spots, from);
+  const ahead = spots.filter((s) => {
+    const d = (s - from) * Math.sign(velocity);
+    return d > SETTLED_PX && d >= reach / MORE_FRICTION && frictionTime(s - from, velocity) <= MAX_MS;
+  });
+  if (ahead.length === 0) return null;
+  return ahead.reduce((best, s) => (Math.abs(s - natural) < Math.abs(best - natural) ? s : best));
 }
 
 /**

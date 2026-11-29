@@ -17,6 +17,7 @@ import { extensionCheck, setupState, startSetup } from '../setup.js';
 import { retitleFromSource } from '../titles.js';
 import { namesFor } from '../names.js';
 import { chapterElsewhere, localOnly } from './shared.js';
+import { isArchived } from '../archive.js';
 
 export function sourceRoutes(app: FastifyInstance): void {
   /* ---- where chapters actually come from ---- */
@@ -430,7 +431,12 @@ export function sourceRoutes(app: FastifyInstance): void {
       const found = await chapterElsewhere(
         store,
         url,
-        { title: series.title, altTitles: 'altTitles' in series ? (series.altTitles ?? []) : [], source: series.source },
+        {
+          title: series.title,
+          altTitles: 'altTitles' in series ? (series.altTitles ?? []) : [],
+          source: series.source,
+          excluded: 'excludedSources' in series ? series.excludedSources : undefined,
+        },
         wanted,
         []
       );
@@ -509,7 +515,7 @@ export function sourceRoutes(app: FastifyInstance): void {
    */
   app.put('/api/manga/:id/source', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const body = request.body as { mangaId?: unknown; title?: unknown; sourceName?: unknown } | null;
+    const body = request.body as { mangaId?: unknown; title?: unknown; sourceName?: unknown; primary?: unknown } | null;
     if (typeof body?.mangaId !== 'string' || !body.mangaId) {
       return reply.code(400).send({ error: 'that is not a source result' });
     }
@@ -540,6 +546,9 @@ export function sourceRoutes(app: FastifyInstance): void {
     series.error = null;
     // Found under another name: go by it, when it is one worth having.
     retitleFromSource(series);
+    // Made the primary on Source management: read from the site first, and it is no longer a source left out.
+    if (body.primary === true) series.primary = 'source';
+    if (series.excludedSources) series.excludedSources = series.excludedSources.filter((n) => n !== series.source!.sourceName);
 
     /*
      * Ask MangaUpdates once, here, and never again for this series.
@@ -572,6 +581,8 @@ export function sourceRoutes(app: FastifyInstance): void {
       row.source = series.source;
       row.title = series.title;
       row.altTitles = series.altTitles;
+      if (series.primary) row.primary = series.primary;
+      if (series.excludedSources) row.excludedSources = series.excludedSources;
       row.latestChapter = null;
       row.sourceChapter = null;
       row.sourceCheckedAt = null;
@@ -584,6 +595,46 @@ export function sourceRoutes(app: FastifyInstance): void {
 
     write(store);
 
+    return seriesSummary(series);
+  });
+
+  /*
+   * Source management (2026-11-26): where a series is read from first, the
+   * Local collection or its linked source (`Series.primary`). The Local
+   * collection only for a series it keeps.
+   */
+  app.put('/api/manga/:id/primary', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const body = request.body as { primary?: unknown } | null;
+    if (body?.primary !== 'kept' && body?.primary !== 'source') return reply.code(400).send({ error: 'the Local collection or the source?' });
+    const store = read();
+    const series = store.series.find((s) => s.id === id);
+    if (!series) return reply.code(404).send({ error: 'no such series' });
+    if (body.primary === 'kept' && (isGuest || !series.source || !isArchived(series.id, series.source.mangaId))) {
+      return reply.code(409).send({ error: 'Keep its chapters in the Local collection first.' });
+    }
+    series.primary = body.primary;
+    write(store);
+    return seriesSummary(series);
+  });
+
+  /** A source left out as a backup for one series, or put back (`Series.excludedSources`). */
+  app.put('/api/manga/:id/excluded-sources', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const body = request.body as { sourceName?: unknown; excluded?: unknown } | null;
+    if (typeof body?.sourceName !== 'string' || !body.sourceName || typeof body.excluded !== 'boolean') {
+      return reply.code(400).send({ error: 'which source?' });
+    }
+    const name = body.sourceName.slice(0, 80);
+    const store = read();
+    const series = store.series.find((s) => s.id === id);
+    if (!series) return reply.code(404).send({ error: 'no such series' });
+    if (body.excluded && series.source?.sourceName === name) return reply.code(409).send({ error: 'That is the source it is linked to.' });
+    const rest = (series.excludedSources ?? []).filter((n) => n !== name);
+    if (body.excluded) rest.push(name);
+    if (rest.length) series.excludedSources = rest;
+    else delete series.excludedSources;
+    write(store);
     return seriesSummary(series);
   });
 

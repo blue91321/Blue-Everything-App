@@ -24,7 +24,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { changes, dataDir, db, getSettings, nudges, writeFileAtomic } from '@everything/server/module-api';
+import { changes, dataDir, getSettings, provideNudgeKind, raiseNudge, writeFileAtomic } from '@everything/server/module-api';
 import { resolvePush } from '@everything/shared';
 import { apiGet, apiSend } from '../oauth.js';
 import { isWebPlayer, newsIn, type ForumNews, type ForumReply, type ForumThread } from './desktop-bug-rules.js';
@@ -109,11 +109,23 @@ export async function setWatching(on: boolean): Promise<DesktopBugState> {
   return on ? checkThread() : readDesktopBug();
 }
 
+/** Its kind on Settings → Notifications. Watching the thread is not its switch, since it also decides which player Play prefers. */
+export const DESKTOP_BUG_KIND = 'spotify-desktop-fix';
+
+export function registerDesktopBugKind(): void {
+  provideNudgeKind({
+    id: DESKTOP_BUG_KIND,
+    label: 'Spotify desktop fix',
+    about: 'News of the desktop app bug, while Spotify is watching for it.',
+    group: 'Connections',
+  });
+}
+
 /** A reminder through the nudge engine, held for a good moment like any other. */
 async function remind(title: string, body: string): Promise<void> {
   const pushDefault = Boolean((await getSettings()).pushDefault);
   const now = Date.now();
-  await db.insert(nudges).values({
+  await raiseNudge(DESKTOP_BUG_KIND, {
     title,
     body,
     earliestAt: now,

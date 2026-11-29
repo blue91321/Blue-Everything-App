@@ -36,6 +36,7 @@ import { agentAliveRoutes } from './routes/agent-alive.js';
 import { habitRoutes } from './routes/habits.js';
 import { noteRoutes } from './routes/notes.js';
 import { nudgeRoutes } from './routes/nudges.js';
+import { nudgeKindRoutes } from './nudge-kinds.js';
 import { iconRoutes } from './routes/icon.js';
 import { settingsRoutes } from './routes/settings.js';
 import { soundRoutes } from './routes/sound.js';
@@ -90,6 +91,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(eventRoutes);
   await app.register(taskRoutes);
   await app.register(nudgeRoutes);
+  await app.register(nudgeKindRoutes);
   await app.register(attentionRoutes);
   // Core: what counts as a game decides what may interrupt, which is the engine.
   await app.register(gameRoutes);

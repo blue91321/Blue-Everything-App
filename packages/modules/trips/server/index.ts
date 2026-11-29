@@ -15,10 +15,10 @@
  * tasks, writes once, re-arms the flight watcher and announces once.
  */
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { changes } from '@everything/server/module-api';
+import { changes, provideNudgeKind } from '@everything/server/module-api';
 import { airportByCode, AirportsUnavailable, searchAirports } from './airports.js';
 import { FlightServiceError, lookUp, type ServiceLeg } from './flights.js';
-import { refreshDue, schedule, stop, watchable } from './live.js';
+import { refreshDue, schedule, stop, TRIPS_KIND, watchable } from './live.js';
 import { PlaceSearchError, searchPlaces } from './places.js';
 import { greatCircle, localDate, nextCheckAt, normaliseFlightNumber, offsetText, zonedToUtc } from './rules.js';
 import {
@@ -219,6 +219,20 @@ export async function routes(app: FastifyInstance): Promise<void> {
   const localOnly = (request: { isLocal: boolean }) => {
     if (!request.isLocal) throw new Refused('the flight service key can only be changed from the PC running the server', 403);
   };
+
+  // Settings → Notifications lists flight changes, with the alerts switch on Trips as theirs.
+  provideNudgeKind({
+    id: TRIPS_KIND,
+    label: 'Flight changes',
+    about: 'Delays, new times and gate changes.',
+    group: 'Reminders',
+    isOn: () => read().settings.alerts,
+    setOn: async (on) => {
+      const store = read();
+      store.settings = cleanSettings({ ...store.settings, alerts: on });
+      await commit(store);
+    },
+  });
 
   // Arm the watcher for whatever is already in the file, and let it go with the app.
   schedule();

@@ -77,7 +77,8 @@ async function describe(row: Awaited<ReturnType<typeof getSettings>>) {
   // a different reason — it isn't secret, it's just 192 floats that no screen
   // has any use for, and the settings payload is fetched on every page load.
   // What a screen does need is whether it is from the old speaker model.
-  const { vapidPrivateKey: _secret, vapidPublicKey: _stored, voiceprint, ...safe } = row;
+  // `nudgeKindsOff` is read and written through `/api/notifications` (`nudge-kinds.ts`), not here.
+  const { vapidPrivateKey: _secret, vapidPublicKey: _stored, voiceprint, nudgeKindsOff: _kinds, ...safe } = row;
 
   return {
     ...safe,
@@ -182,6 +183,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
         // the schema's boolean where a number belongs.
         drawerDocked: toInt(body.drawerDocked),
         gameDetectionEnabled: toInt(body.gameDetectionEnabled),
+        noticeActivity: toInt(body.noticeActivity),
         interruptDuringGames: toInt(body.interruptDuringGames),
         overlayPlacement: body.overlayPlacement,
         overlayScreen: body.overlayScreen,

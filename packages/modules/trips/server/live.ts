@@ -24,7 +24,7 @@
  * only the fields a lookup decides are copied across, onto flights that still
  * exist.
  */
-import { db, nudges, getSettings, changes } from '@everything/server/module-api';
+import { getSettings, changes, raiseNudge } from '@everything/server/module-api';
 import { resolvePush } from '@everything/shared';
 import { FlightServiceError, lookUp, type ServiceLeg } from './flights.js';
 import { changesWorthSaying, nextCheckAt, spacedFlightNumber, URGENT_WITHIN, type LiveView } from './rules.js';
@@ -136,6 +136,9 @@ async function run(force?: string): Promise<boolean> {
   return true;
 }
 
+/** The kind of these nudges on Settings → Notifications; `store.settings.alerts` is its switch. */
+export const TRIPS_KIND = 'trips';
+
 /** A nudge per changed flight, urgent when it leaves within three hours. */
 async function alert(said: Array<{ f: Flight; lines: string[] }>): Promise<void> {
   if (said.length === 0) return;
@@ -143,7 +146,7 @@ async function alert(said: Array<{ f: Flight; lines: string[] }>): Promise<void>
   const now = Date.now();
   for (const { f, lines } of said) {
     const departs = f.live?.departs ?? f.departs;
-    await db.insert(nudges).values({
+    await raiseNudge(TRIPS_KIND, {
       title: `${spacedFlightNumber(f.number)} ${f.from.iata} → ${f.to.iata}`,
       body: lines.join('. '),
       taskId: f.tasks.leave.id ?? f.tasks.checkIn.id ?? null,

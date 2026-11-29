@@ -7,7 +7,7 @@ import type { FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { and, eq, inArray } from 'drizzle-orm';
 import { db, nudges, devices, isGuest, nameFor } from '@everything/server/module-api';
-import { available as compressionAvailable, isQuality } from '../compress.js';
+import { available as compressionAvailable, coverWidth, isQuality } from '../compress.js';
 import { chapterValue } from '../identity.js';
 import { search, fetchCover, MangaDexError } from '../mangadex.js';
 import { CREDIT } from '../mangaupdates.js';
@@ -30,6 +30,7 @@ import { sweepReleases, pollable } from '../releases.js';
 import { readableChapter } from '../sources.js';
 import { findSourcesState, goneCount, startFindingSources, switchNow, unlinkedCount } from '../find-sources.js';
 import { searchOldHistory } from '../old-history.js';
+import { keptCover, sizedCover } from '../cover-cache.js';
 import { othersRatings, setShared } from '../shared-ratings.js';
 import { peerRatingsOf } from '../peer-catalogue.js';
 import { nameKeys } from '../names.js';
@@ -353,28 +354,7 @@ export function libraryRoutes(app: FastifyInstance): void {
     return { releaseTasks: store.releaseTasks };
   });
 
-  /**
-   * New-chapter nudges on or off. Not local-only, like the task switch beside
-   * it. Switching off also clears the ones still waiting: "I don't want these"
-   * said while four sit on the Dashboard means those four as well.
-   */
-  app.put('/api/manga/release-nudges', async (request, reply) => {
-    const body = request.body as { on?: unknown } | null;
-    if (typeof body?.on !== 'boolean') return reply.code(400).send({ error: 'send on: true or false' });
-    const store = read();
-    store.releaseNudges = body.on;
-    write(store);
-    if (!body.on) {
-      const waiting = store.links.map((l) => l.nudgeId).filter((id): id is string => typeof id === 'string');
-      if (waiting.length > 0) {
-        await db
-          .update(nudges)
-          .set({ state: 'expired' })
-          .where(and(inArray(nudges.id, waiting), eq(nudges.state, 'pending')));
-      }
-    }
-    return { releaseNudges: store.releaseNudges };
-  });
+  // New-chapter nudges on or off: `PUT /api/notifications/manga-release` (`nudge-kinds.ts`), the one switch.
 
   /**
    * Which series a new chapter notifies about: `{ favourites, shelves }`, or
@@ -670,6 +650,27 @@ export function libraryRoutes(app: FastifyInstance): void {
     return { pageMargins: series.pageMargins ?? null };
   });
 
+  /**
+   * Whether this series' chapters are checked for pages out of order
+   * (`Series.trustOrder`), from the reader's *Pages out of order* card when the
+   * check is wrong about a series. `{ check: false }` stops it; `true` puts it
+   * back. Any of your devices, like the star. Chapters the reading cache had
+   * already judged are told again by the next ask, since the route answers
+   * null for a trusted series whatever was stored.
+   */
+  app.put('/api/manga/:id/order-check', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const check = (request.body as { check?: unknown } | null)?.check;
+    if (typeof check !== 'boolean') return reply.code(400).send({ error: 'send check: true or false' });
+    const store = read();
+    const series = store.series.find((s) => s.id === id) ?? store.glimpses.find((g) => g.id === id);
+    if (!series) return reply.code(404).send({ error: 'no such series' });
+    if (check) delete series.trustOrder;
+    else series.trustOrder = true;
+    write(store);
+    return { checkOrder: series.trustOrder !== true };
+  });
+
   app.put('/api/manga/:id/rating', async (request, reply) => {
     const { id } = request.params as { id: string };
     const body = request.body as { rating?: unknown } | null;
@@ -952,15 +953,21 @@ export function libraryRoutes(app: FastifyInstance): void {
    */
   app.get('/api/manga/:id/cover', async (request, reply) => {
     const { id } = request.params as { id: string };
+    // `?w=`: the width the tile wants, made here at a size from `COVER_WIDTHS` (`sizedCover`).
+    const width = coverWidth((request.query as { w?: string }).w);
     const series = read().series.find((s) => s.id === id);
     if (!series?.coverUrl) return reply.code(404).send({ error: 'no cover' });
 
     try {
-      const { body, contentType } = await fetchCover(series.coverUrl);
-      return reply
-        .header('content-type', contentType)
-        .header('cache-control', COVER_CACHE)
-        .send(Buffer.from(body));
+      // Kept on this PC, by its address, so a new cover is a new copy (`cover-cache.ts`).
+      const coverUrl = series.coverUrl;
+      const key = `mangadex:${coverUrl}`;
+      const cover = await keptCover(key, async () => {
+        const got = await fetchCover(coverUrl);
+        return { body: Buffer.from(got.body), contentType: got.contentType };
+      });
+      const { body, contentType } = await sizedCover(key, cover, width);
+      return reply.header('content-type', contentType).header('cache-control', COVER_CACHE).send(body);
     } catch {
       return reply.code(502).send({ error: 'could not fetch the cover' });
     }

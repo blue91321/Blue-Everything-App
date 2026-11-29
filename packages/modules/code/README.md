@@ -12,6 +12,10 @@ time the app starts.
 | `web/view.tsx` | The screen: the map, the tree and an open file. |
 | `web/Editor.tsx` | The editor: a text box over a coloured copy of the same text. |
 | `web/highlight.ts` | The colouring and the "what changed" diff, with no imports. |
+| `web/block-reader.ts` | The file read as Scratch-style blocks (with `@babel/parser`), printed back to the same text, and a typed-in value written back. |
+| `web/block-edit.ts` | Moving, deleting, copying and adding blocks, as changes to whole lines of the text, re-indented to fit. |
+| `web/block-palette.ts` | The blocks that can be added, by category. |
+| `web/Blocks.tsx` | The blocks view, fetched only when Blocks is chosen; `web/blocks.css` has its shapes and colours. `web/block-languages.ts` says which files it reads. |
 | `web/code-api.ts` | Its client. `web/code.css` has its styles. |
 
 `npm run code-check -w @everything/server` proves the rules.

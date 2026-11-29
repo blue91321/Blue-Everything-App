@@ -17,5 +17,5 @@ share the host's Suwayomi and its Local collection.
 | `web/offline-store.ts`, `reading-log.ts` | Downloads to the device, and the reading log written there first. |
 | `web/manga-api.ts` | Its client. `web/manga.css` has its styles. |
 
-`npm run manga-check -w @everything/server` proves the rules. CLAUDE.md,
+`npm run manga-check -w @everything/server` proves the rules. [CLAUDE.md](CLAUDE.md) in this folder,
 "Manga is laid out like a reader", has the reasons.

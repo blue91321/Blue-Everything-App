@@ -2,8 +2,11 @@
  * What this install runs, and how to change it.
  *
  *   npm run features                        # show me
- *   npm run features -- --set voice=off     # write features.json
- *   npm run features -- --set vault=off,voice=off
+ *   npm run features -- --set time=off      # write features.json
+ *   npm run features -- --set time=off,notes=on
+ *
+ * Only habits, notes and time are features. Voice, the vault and the other
+ * packages are switched in `modules.json`, from Settings → Packages.
  *
  * Reports two things separately for each feature, because they fail
  * differently: whether it is switched **on**, and whether it is **installed**.
@@ -38,7 +41,7 @@ const setIndex = process.argv.indexOf('--set');
 if (setIndex !== -1) {
   const spec = process.argv[setIndex + 1];
   if (!spec) {
-    console.error('--set needs something like  voice=off  or  vault=off,voice=on');
+    console.error('--set needs something like  time=off  or  time=off,notes=on');
     process.exit(1);
   }
 
@@ -107,5 +110,5 @@ for (const spec of FEATURE_LIST) {
 
 for (const note of notes) console.log(yellow(`  ! ${note}`));
 
-console.log(dim('  npm run features -- --set voice=off      switch something off'));
+console.log(dim('  npm run features -- --set time=off       switch a feature off (packages: Settings → Packages)'));
 console.log(dim('  npm run features-check -w @everything/server   prove it still boots without them\n'));

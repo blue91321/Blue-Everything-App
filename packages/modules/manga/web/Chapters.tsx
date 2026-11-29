@@ -583,7 +583,8 @@ export function Chapters({
 
   const menu = useButtonMenu(() => [
     ...(onDetails ? [{ label: 'Series details', onSelect: onDetails }] : []),
-    { label: 'Other sources', onSelect: onCompare },
+    // What it is read from first, and the sources it may and may not fall back on (`Compare.tsx`).
+    { label: 'Source management', onSelect: onCompare },
     { label: busy ? 'Checking the site…' : 'Check the site for chapters', onSelect: () => void refresh(), disabled: busy },
     /*
      * Named for what it does rather than "Download": the Downloads tab already
@@ -627,7 +628,7 @@ export function Chapters({
      * never again (link it, unlink it, stop following it).
      */
     {
-      label: series?.favourite ? 'Remove from favourites' : 'Add to favourites',
+      label: favourite ? 'Remove from favorites' : 'Add to favorites',
       onSelect: () => void toggleFavourite(),
     },
     { label: 'Unlink this source', onSelect: () => void unlink() },
@@ -636,15 +637,43 @@ export function Chapters({
 
   const [shelving, setShelving] = useState(false);
 
+  /*
+   * The star, the rating and the shelves draw what was tapped at once
+   * (2026-11-26), and the saved value takes over when the library comes back
+   * with it. They waited on the save and then on the whole library reloading,
+   * which is seconds for nine hundred series, with nothing on screen saying the
+   * tap had landed. A save that fails puts the old value back and says why.
+   */
+  const [shown, setShown] = useState<{ favourite?: boolean; rating?: number | null; libraries?: string[] }>({});
+  const favourite = shown.favourite ?? series?.favourite === true;
+  const rating = shown.rating !== undefined ? shown.rating : (series?.rating ?? null);
+  const onShelves = shown.libraries ?? series?.libraries ?? [];
+  useEffect(() => {
+    setShown((now) => {
+      const next = { ...now };
+      if (next.favourite !== undefined && next.favourite === (series?.favourite === true)) delete next.favourite;
+      if (next.rating !== undefined && next.rating === (series?.rating ?? null)) delete next.rating;
+      if (next.libraries && [...next.libraries].sort().join() === [...(series?.libraries ?? [])].sort().join()) delete next.libraries;
+      return next;
+    });
+  }, [series?.favourite, series?.rating, series?.libraries]);
+  const forget = (key: 'favourite' | 'rating' | 'libraries') =>
+    setShown((now) => {
+      const next = { ...now };
+      delete next[key];
+      return next;
+    });
+
   /** Put this series on exactly these shelves — a whole-list write. */
   async function setShelves(ids: string[]) {
     if (!series) return;
+    setShown((now) => ({ ...now, libraries: ids }));
     setShelving(true);
     try {
       await manga.libraries.set(series.id, ids);
       onChanged?.();
-      list.reload();
     } catch (error) {
+      forget('libraries');
       setProblem(error instanceof Error ? error.message : 'that could not be saved');
     } finally {
       setShelving(false);
@@ -661,22 +690,25 @@ export function Chapters({
 
   async function rate(value: number | null) {
     if (!series) return;
+    setShown((now) => ({ ...now, rating: value }));
     try {
       await manga.setRating(series.id, value);
       onChanged?.();
-      list.reload();
     } catch (error) {
+      forget('rating');
       setProblem(error instanceof Error ? error.message : 'that could not be saved');
     }
   }
 
   async function toggleFavourite() {
     if (!series) return;
+    const next = !favourite;
+    setShown((now) => ({ ...now, favourite: next }));
     try {
-      await manga.setFavourite(series.id, !series.favourite);
+      await manga.setFavourite(series.id, next);
       onChanged?.();
-      list.reload();
     } catch (error) {
+      forget('favourite');
       setProblem(error instanceof Error ? error.message : 'that could not be saved');
     }
   }
@@ -887,7 +919,8 @@ export function Chapters({
         <div className="manga-row-text">
           <span className="manga-chapters-title">{series?.title ?? data?.seriesTitle ?? 'loading…'}</span>
           <span className="meta">
-            {data ? sourceLabel(data.sourceName) : ''}
+            {/* Read from this PC first (Source management); the site is still where new chapters are found. */}
+            {data ? (data.primary === 'kept' ? `Local collection · new chapters from ${sourceLabel(data.sourceName)}` : sourceLabel(data.sourceName)) : ''}
             {series ? ` · ${STATUS_LABEL[series.status]}` : ''}
             {/*
               * Chapters, not entries: a site listing two editions of a chapter
@@ -936,19 +969,17 @@ export function Chapters({
           {series && (
             <div className="manga-shelf-chips">
               <button
-                className={`manga-shelf-chip${series.favourite ? ' on' : ''}`}
-                aria-pressed={series.favourite === true}
-                disabled={shelving}
+                className={`manga-shelf-chip${favourite ? ' on' : ''}`}
+                aria-pressed={favourite}
                 onClick={() => void toggleFavourite()}
-                title={series.favourite ? 'Remove from favourites' : 'Add to favourites'}
+                title={favourite ? 'Remove from favorites' : 'Add to favorites'}
               >
-                {series.favourite ? '★' : '☆'} Favourite
+                {favourite ? '★' : '☆'} Favorite
               </button>
               {/* 1 to 10, the scale MyAnimeList and AniList use. A chip like the star, so it sits with it. */}
               <select
-                className={`manga-shelf-chip${series.rating ? ' on' : ''}`}
-                value={series.rating ?? ''}
-                disabled={shelving}
+                className={`manga-shelf-chip${rating ? ' on' : ''}`}
+                value={rating ?? ''}
                 aria-label="Your rating"
                 onChange={(e) => void rate(e.target.value === '' ? null : Number(e.target.value))}
               >
@@ -960,18 +991,14 @@ export function Chapters({
                 ))}
               </select>
               {libraries.map((l) => {
-                const on = series.libraries?.includes(l.id) === true;
+                const on = onShelves.includes(l.id);
                 return (
                   <button
                     key={l.id}
                     className={`manga-shelf-chip${on ? ' on' : ''}`}
                     aria-pressed={on}
                     disabled={shelving}
-                    onClick={() =>
-                      void setShelves(
-                        on ? (series.libraries ?? []).filter((x) => x !== l.id) : [...(series.libraries ?? []), l.id]
-                      )
-                    }
+                    onClick={() => void setShelves(on ? onShelves.filter((x) => x !== l.id) : [...onShelves, l.id])}
                   >
                     {on ? '✓ ' : '+ '}
                     {l.hidden ? '◌ ' : ''}

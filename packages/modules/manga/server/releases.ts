@@ -36,7 +36,8 @@
  * task, the release link keeps the nudge's id and marking the chapter read in
  * the reader expires it instead — the same outcome by the route that exists.
  */
-import { db, tasks, nudges, changes, getSettings } from '@everything/server/module-api';
+import { db, tasks, changes, getSettings, raiseNudge } from '@everything/server/module-api';
+import { RELEASE_KIND } from './nudge-kinds.js';
 import { resolvePush } from '@everything/shared';
 import { isNewerChapter, worthPolling } from './identity.js';
 import { read, readPositions, write, alreadyRaised, inReleaseScope, isPutAway, type ReadingPosition, type Series, type Store } from './library.js';
@@ -395,29 +396,24 @@ export async function sweepReleases(now = Date.now()): Promise<SweepResult> {
 
       // Switched off, the chapter is still recorded below — only the nudge is skipped.
       // Narrowed to favourites or chosen shelves, if asked (More → New chapters): the chapter is still recorded.
-      const nudge = store.releaseNudges && !away && inReleaseScope(store.releaseNudgesFor, row)
-        ? (
-            await db
-              .insert(nudges)
-              .values({
-                title: row.title,
-                body: `Chapter ${fresh} is out`,
-                taskId: task?.id ?? null,
-                earliestAt: now,
-                expiresAt: now + NUDGE_LIFE_MS,
-                // Never breaks a match, and carries no deadline to escalate through.
-                minQuality: 'any',
-                pushToPhone: resolvePush(null, pushDefault) ? 1 : 0,
-              })
-              .returning()
-          )[0]
+      const nudgeId = store.releaseNudges && !away && inReleaseScope(store.releaseNudgesFor, row)
+        ? await raiseNudge(RELEASE_KIND, {
+            title: row.title,
+            body: `Chapter ${fresh} is out`,
+            taskId: task?.id ?? null,
+            earliestAt: now,
+            expiresAt: now + NUDGE_LIFE_MS,
+            // Never breaks a match, and carries no deadline to escalate through.
+            minQuality: 'any',
+            pushToPhone: resolvePush(null, pushDefault) ? 1 : 0,
+          })
         : null;
 
       store.links.push({
         seriesId: row.id,
         chapter: fresh,
         taskId: task?.id ?? null,
-        nudgeId: nudge?.id ?? null,
+        nudgeId,
         raisedAt: now,
       });
       row.latestChapter = fresh;

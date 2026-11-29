@@ -154,12 +154,12 @@ import { createPortal } from 'react-dom';
 import { ServerUnreachable } from '@app/api';
 import { useNow } from '@app/clock';
 import { useBackStep } from '@app/view-history';
-import { dropHeld, holdNext, manga } from './manga-api';
+import { dropHeld, holdNext, manga, type KeptChapter } from './manga-api';
 import { NEEDS } from './device-text';
 import { Icon } from './Icons';
 import { chapterText } from './judge';
 import { ReaderSettings } from './ReaderSettings';
-import { rememberedFormat, rememberedMargins, rememberedPairing, rememberFormat, rememberMargins, rememberPairing, useReaderPrefs, type ChapterPairing, type ReaderMode } from './reader-prefs';
+import { rememberedFormat, rememberedMargins, rememberedPairing, rememberFormat, rememberMargins, rememberPairing, sizeStyle, useReaderPrefs, type ChapterPairing, type ReaderMode } from './reader-prefs';
 import { apartPages, asBookPages, chooseFirstAlone, contentKind, learnMargins, seamsDecide, stackedPages, type MarginSide, fitsTwo, formatFromTags, leanFromTags, pairPages, typicalAspect, type PageInfo } from './page-layout';
 import { usePageInfo } from './page-analysis';
 import { reachedTheEnd } from './chapter-nav';
@@ -429,7 +429,7 @@ export function Reader({
     return window.confirm(
       `The next chapter on this source is ${nextNumber} — ${missing} chapter${missing === 1 ? '' : 's'} after ${chapter.number} ` +
         `${missing === 1 ? 'is' : 'are'} missing or numbered oddly here. Go to ${nextNumber} anyway?\n\n` +
-        `(Cancel, then ⋯ → Other sources on the chapter list, to find one that has them.)`
+        `(Cancel, then ⋯ → Source management on the chapter list, to find one that has them.)`
     );
   };
 
@@ -489,6 +489,8 @@ export function Reader({
       setElsewhere({ state: 'failed', message: error instanceof Error ? error.message : 'could not look' });
     }
   };
+  const findElsewhereRef = useRef(findElsewhere);
+  findElsewhereRef.current = findElsewhere;
   /**
    * "Is this correct?" open, and in it the list of other sources (`others`),
    * the confirm under way, and what went wrong with it.
@@ -512,6 +514,55 @@ export function Reader({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [checking]);
+  /*
+   * This chapter in the Local collection, by number (2026-11-26): how many
+   * pages the kept copy has, and whether it is waiting for a better one. The
+   * gear offers to replace one cut short, and "Is this correct?" offers to keep
+   * the other source's copy open now in its place.
+   */
+  const [kept, setKept] = useState<KeptChapter | null>(null);
+  const [replacing, setReplacing] = useState(false);
+  const [replaceNote, setReplaceNote] = useState('');
+  useEffect(() => {
+    setKept(null);
+    setReplaceNote('');
+    if (!seriesId || preview) return;
+    let alive = true;
+    manga.archive
+      .chapter(seriesId, chapter.number)
+      .then((got) => alive && setKept(got.kept))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [seriesId, preview, chapter.number]);
+  const replaceKept = async (from?: { sourceName: string; chapterId: string }) => {
+    if (!seriesId || replacing) return;
+    setReplacing(true);
+    setReplaceNote('');
+    try {
+      const got = await manga.archive.replace(seriesId, chapter.number, from);
+      setKept(got.kept);
+      setReplaceNote(
+        from
+          ? `The Local collection is saving ${from.sourceName}'s copy in place of the one it had.`
+          : 'The PC is looking for a copy with more pages. The one kept stays until it finds one; Downloads says how it went.'
+      );
+    } catch (error) {
+      setReplaceNote(`Could not: ${error instanceof Error ? error.message : 'no answer'}`);
+    } finally {
+      setReplacing(false);
+    }
+  };
+  const keepLooking = async (stop: boolean) => {
+    if (!seriesId) return;
+    try {
+      setKept((stop ? await manga.archive.unreplace(seriesId, chapter.number) : await manga.archive.replace(seriesId, chapter.number)).kept);
+      setReplaceNote(stop ? 'Stopped looking. The copy kept stays.' : '');
+    } catch (error) {
+      setReplaceNote(`Could not: ${error instanceof Error ? error.message : 'no answer'}`);
+    }
+  };
   const confirmSource = async () => {
     if (!sourceCheck) return;
     setConfirming(true);
@@ -535,6 +586,36 @@ export function Reader({
   const [loadKey, setLoadKey] = useState(0);
   const [refetching, setRefetching] = useState(false);
   const [twin, setTwin] = useState<{ chapterId: string; number: number } | null>(null);
+  /**
+   * Why the PC refuses this chapter's pages (2026-11-23): the source sends them
+   * out of order (`judgeOrder`), told with the page list when already known and
+   * asked once every page is in otherwise. The pages are hidden behind a card
+   * listing the chapter's other sources, with **Read it anyway**.
+   */
+  const [refused, setRefused] = useState<string | null>(null);
+  const [readAnyway, setReadAnyway] = useState(false);
+  /**
+   * Whether the PC checks this series for pages out of order (2026-11-28):
+   * **Don't check this series** on the card stops it, for a series the check
+   * is wrong about, and the gear's More puts it back. From the page list; a
+   * chapter saved on the device does not say, and is taken as checked.
+   */
+  const [orderChecked, setOrderChecked] = useState(true);
+  const [orderNote, setOrderNote] = useState('');
+  const setOrderCheck = async (check: boolean) => {
+    if (!seriesId) return;
+    setOrderNote('');
+    try {
+      const answer = await manga.reader.setOrderCheck(seriesId, check);
+      setOrderChecked(answer.checkOrder);
+      if (!answer.checkOrder) {
+        setRefused(null);
+        setReadAnyway(false);
+      }
+    } catch (error) {
+      setOrderNote(`Could not save that: ${error instanceof Error ? error.message : 'no answer'}`);
+    }
+  };
   const [refetchNote, setRefetchNote] = useState('');
   const fetchAgain = async (also: string[] = []) => {
     if (!seriesId || refetching) return;
@@ -565,11 +646,19 @@ export function Reader({
       setRefetching(false);
     }
   };
+  // Refused: where else it is, looked for at once rather than behind a button.
+  useEffect(() => {
+    if (refused && !elsewhere) void findElsewhereRef.current();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refused]);
   const fetchAgainRef = useRef(fetchAgain);
   fetchAgainRef.current = fetchAgain;
   useEffect(() => {
     setTwin(null);
     setRefetchNote('');
+    setRefused(null);
+    setReadAnyway(false);
+    setOrderNote('');
   }, [chapter.id]);
   const [rawTotal, setTotal] = useState<number | null>(null);
   /**
@@ -786,11 +875,13 @@ export function Reader({
       // A chapter held ahead that this is not was a guess that missed.
       if (seriesId) dropHeld(seriesId, chapter.id);
       try {
-        const list: { pages: string[]; readAhead?: number; pageMargins?: MarginSide | null; saved?: true } = preview
+        const list: { pages: string[]; readAhead?: number; pageMargins?: MarginSide | null; saved?: true; refused?: string | null; checkOrder?: boolean } = preview
           ? await manga.browse.pages(preview, chapter.id)
           : await manga.reader.pages(seriesId!, chapter.id);
         const { pages } = list;
         if (!alive) return;
+        if (list.refused) setRefused(list.refused);
+        if (list.checkOrder !== undefined) setOrderChecked(list.checkOrder);
         // The PC's word on the series' margins, kept on this device for chapters read away from it.
         if (seriesId && list.pageMargins !== undefined) {
           rememberMargins(seriesId, list.pageMargins);
@@ -849,6 +940,20 @@ export function Reader({
          * itself, once; still the same after that, it is said on screen with a
          * button to fetch both again.
          */
+        /*
+         * Every page is in: are they in their own order? The PC judges its own
+         * copy (`/order`); not for a chapter saved here, read away from it, nor
+         * one it has already answered for with the page list.
+         */
+        if (alive && seriesId && !preview && !list.saved && !list.refused && list.checkOrder !== false) {
+          void manga.reader.order(seriesId, chapter.id).then(
+            (answer) => {
+              if (alive && answer.refused) setRefused(answer.refused);
+            },
+            () => undefined
+          );
+        }
+
         if (alive && seriesId && !preview) {
           const same = notePrint(
             seriesId,
@@ -1009,6 +1114,8 @@ export function Reader({
 
   /** When the screen was last touched, scrolled or typed at: a jump's second look stands down after one. */
   const lastTouch = useRef(0);
+  /** When a finger or a mouse drag last moved the page: pages mode's pull leaves anything moved by hand alone (`magnet.ts`). */
+  const handAt = useRef(0);
   // Touching the screen ends the return: you have taken over.
   useEffect(() => {
     const stop = () => {
@@ -1187,6 +1294,16 @@ export function Reader({
     const measure = () => {
       waiting = null;
       if (returning.current) return;
+      /*
+       * Not while a finger, a mouse drag or a slide is moving the page in pages
+       * mode (2026-11-24): a new page number redraws the reader, which on an
+       * iPhone is a dropped frame or two in the middle of the slide, reported
+       * as a short stutter on every fast flick. Measured once it is at rest.
+       */
+      if (pagesRef.current && (glide.current || fingerDown.current || drag.current)) {
+        waiting = setTimeout(measure, 120);
+        return;
+      }
       const place = where();
       if (!place) return;
       const above = behindInView();
@@ -1282,7 +1399,16 @@ export function Reader({
       else lo = mid + 1;
     }
     const el = pages[lo];
-    if (el) still.current = { el, at: el.getBoundingClientRect().top + window.scrollY };
+    /*
+     * Never a page still coming (2026-11-24). A placeholder is not something
+     * you are reading, and holding it still is what carried a chapter opened
+     * at its top to its last pages: the line fell on page 2's placeholder, page
+     * 1 arrived above it and pushed it 1,973px down, the window followed, the
+     * next placeholder was taken, and so on, chapter 54 of Archmage Curriculum
+     * at page 87 of 92 two seconds after it opened. Reported as chapters on
+     * the desktop starting midway, never opened before.
+     */
+    if (el && !el.classList.contains('manga-page-waiting')) still.current = { el, at: el.getBoundingClientRect().top + window.scrollY };
   };
   const holdStill = () => {
     if (!holdingStill || returning.current) {
@@ -1326,7 +1452,12 @@ export function Reader({
   }, [holdingStill]);
   pagesRef.current = pagesMode;
   // Pages mode reads every page, for the pairs; telling what a series is takes the first six.
-  const infos = usePageInfo(urls, pagesMode ? urls.length : prefs.autoMode && detected === null && !formatFromTags(tags) ? 6 : 0);
+  const infos = usePageInfo(
+    urls,
+    pagesMode ? urls.length : prefs.autoMode && detected === null && !formatFromTags(tags) ? 6 : 0,
+    // Held while a finger, a drag or a slide moves the page (see `usePageInfo`).
+    () => fingerDown.current || !!drag.current || !!glide.current
+  );
   useEffect(() => {
     if (!prefs.autoMode || detected !== null) return;
     // The tags first: switched on mid-chapter, or tags that arrived after opening.
@@ -1817,9 +1948,36 @@ export function Reader({
     at: number;
     /** Where the slide has got to, exactly — see `frame`. */
     pos: number;
+    /** Where it was the frame before, which an iPhone may still report as where it is. */
+    prev?: number;
     raf: number;
     timer: ReturnType<typeof setTimeout>;
   } | null>(null);
+
+  /*
+   * A slide's position to the fraction (2026-11-24). WebKit keeps a page's
+   * scroll position in whole CSS pixels, three device pixels on an iPhone, so a
+   * slide slowing down moved a pixel, paused, moved a pixel: reported as many
+   * stutters on a slow flick, which spends most of its time slow. So in pages
+   * mode the page is scrolled to the whole pixel and the strip moved by the
+   * rest with a transform, which is drawn to the device pixel. Cleared when
+   * the slide ends or is stopped; the strip's own style never names it.
+   */
+  const placeAt = (y: number) => {
+    const el = strip.current;
+    // The strip's slide keeps handing the browser the fraction, which a scaled screen can use.
+    if (!el || !pagesRef.current) {
+      window.scrollTo(0, y);
+      return;
+    }
+    const whole = Math.round(y);
+    window.scrollTo(0, whole);
+    const rest = y - whole;
+    el.style.transform = Math.abs(rest) > 0.01 ? `translate3d(0, ${(-rest).toFixed(3)}px, 0)` : '';
+  };
+  const clearPlace = () => {
+    if (strip.current) strip.current.style.transform = '';
+  };
 
   const stopGlide = () => {
     const g = glide.current;
@@ -1827,6 +1985,7 @@ export function Reader({
     cancelAnimationFrame(g.raf);
     clearTimeout(g.timer);
     glide.current = null;
+    clearPlace();
     return true;
   };
 
@@ -1872,14 +2031,23 @@ export function Reader({
        * the reader putting your place back — in which case the slide carries on
        * from where the page actually is.
        */
-      if (Math.abs(window.scrollY - g.pos) > 2) g.pos = window.scrollY;
-      g.pos += step.distance;
-      window.scrollTo(0, g.pos);
+      /*
+       * And not when it reads as where the slide was a frame ago (2026-11-24):
+       * an iPhone can report the position set last frame a frame late, and
+       * taking that as something else having moved the page threw a frame's
+       * distance away each time, which stutters.
+       */
+      const y = window.scrollY;
+      if (Math.abs(y - g.pos) > 2 && (g.prev === undefined || Math.abs(y - g.prev) > 2)) g.pos = y;
       const max = document.documentElement.scrollHeight - window.innerHeight;
+      g.prev = g.pos;
+      g.pos = Math.max(0, Math.min(max, g.pos + step.distance));
+      placeAt(g.pos);
       // Over when it has slowed to nothing, or run into the top or the bottom.
-      const blocked = (step.distance < 0 && window.scrollY <= 0) || (step.distance > 0 && window.scrollY >= max - 1);
+      const blocked = (step.distance < 0 && g.pos <= 0) || (step.distance > 0 && g.pos >= max - 1);
       if (Math.abs(step.velocity) < STOP_SPEED || blocked) {
         glide.current = null;
+        placeAt(Math.round(g.pos));
         return;
       }
       g.velocity = step.velocity;
@@ -1914,7 +2082,12 @@ export function Reader({
     if (end) stops.push(window.scrollY + end.getBoundingClientRect().bottom - window.innerHeight);
     const from = window.scrollY;
     const to = settleTarget(stops, from, velocity, max);
-    if (to === null || Math.abs(to - from) <= SETTLED_PX) return;
+    // No page in reach of this flick, or let go barely moving: it slides on as it would anywhere, and stops where it stops.
+    if (to === null) {
+      startGlide(velocity);
+      return;
+    }
+    if (Math.abs(to - from) <= SETTLED_PX) return;
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       window.scrollTo(0, to);
       return;
@@ -1927,15 +2100,28 @@ export function Reader({
       cancelAnimationFrame(g.raf);
       clearTimeout(g.timer);
       const t = performance.now() - started;
-      window.scrollTo(0, plan.at(t));
       if (t >= plan.duration) {
         glide.current = null;
+        placeAt(Math.round(to));
         return;
       }
+      placeAt(plan.at(t));
       g.raf = requestAnimationFrame(frame);
       g.timer = setTimeout(frame, 34);
     };
     glide.current = { velocity, at: started, pos: from, raf: requestAnimationFrame(frame), timer: setTimeout(frame, 34) };
+  };
+
+  /** Stops a slide, a page turn's smooth scroll and its landing: whatever is moving the page by itself. True if a slide was caught. */
+  const stopTurning = () => {
+    const caught = stopGlide();
+    if (landing.current) {
+      clearTimeout(landing.current);
+      landing.current = null;
+    }
+    // A smooth scroll under way is ended by an instant one to where it has got to. Not after a slide of ours, which is where it last put the page.
+    if (!caught) window.scrollTo(0, window.scrollY);
+    return caught;
   };
 
   /** The click a finger's drag may be followed by is not a tap on the page. Cleared after, in case none comes. */
@@ -1966,16 +2152,23 @@ export function Reader({
    */
   useEffect(() => {
     if (!pagesMode) return;
-    let t: { x: number; y: number; last: number; carry: number; axis: 'x' | 'y' | null; sheet: number; samples: DragSample[] } | null = null;
+    /** `base` is where the page was and `origin` where the finger was when it began to scroll: the page is put at `base + origin - finger`, never read back. */
+    let t: { x: number; y: number; base: number; origin: number; axis: 'x' | 'y' | null; sheet: number; samples: DragSample[] } | null = null;
     const start = (e: TouchEvent) => {
       t = null;
       if (e.touches.length !== 1) return;
       if ((e.target as HTMLElement | null)?.closest?.('.manga-reader-chrome, .manga-reader-settings, .manga-source-check, button, a, input, select, textarea')) return;
       if ((window.visualViewport?.scale ?? 1) > 1.01) return;
       const p = e.touches[0];
-      t = { x: p.clientX, y: p.clientY, last: p.clientY, carry: 0, axis: null, sheet: sheetAt(), samples: [{ t: e.timeStamp, y: p.clientY }] };
-      // Touching stops a slide, as on a phone, and holds the pairing still until the page is at rest again.
-      stopGlide();
+      t = { x: p.clientX, y: p.clientY, base: 0, origin: p.clientY, axis: null, sheet: sheetAt(), samples: [{ t: e.timeStamp, y: p.clientY }] };
+      /*
+       * Touching stops everything that moves the page by itself (2026-11-24): a
+       * slide, a page turn's smooth scroll and its landing, as on a phone. So a
+       * finger held on the page can make small adjustments with nothing pulling
+       * it anywhere. It also holds the pairing still until the page is at rest.
+       */
+      stopTurning();
+      handAt.current = performance.now();
       fingerDown.current = true;
       moving.current = true;
     };
@@ -1992,15 +2185,31 @@ export function Reader({
         const dy = p.clientY - t.y;
         if (Math.hypot(dx, dy) < 6) return;
         t.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+        t.base = window.scrollY;
+        t.origin = p.clientY;
       }
       if (t.axis === 'y') {
-        // By the distance since the last move, keeping the part of a pixel the browser could not take (as `dragMove`).
-        const want = t.last - p.clientY + t.carry;
-        const before = window.scrollY;
-        window.scrollTo(0, before + want);
-        t.carry = Math.max(-1, Math.min(1, want - (window.scrollY - before)));
+        /*
+         * From where the scroll began, not by the step since the last move
+         * reading the position back (2026-11-24). On an iPhone the position
+         * read back straight after setting it can still be the old one, and
+         * touches come faster than frames, so each step overwrote the last:
+         * the page fell behind the thumb and stuttered, reported as it not
+         * scrolling as far as it should while the thumb stayed down. Nothing
+         * else moves the page while a finger is on it, so nothing is lost by
+         * not reading it back. At the top or the bottom the start moves with
+         * the finger, so turning back answers at once.
+         */
+        const max = document.documentElement.scrollHeight - window.innerHeight;
+        const want = t.base + t.origin - p.clientY;
+        const to = Math.max(0, Math.min(max, want));
+        if (to !== want) {
+          t.base = to;
+          t.origin = p.clientY;
+        }
+        window.scrollTo(0, to);
       }
-      t.last = p.clientY;
+      handAt.current = performance.now();
       // When the finger was there, not when this ran: a busy frame would otherwise read as a sudden change of speed.
       const now = e.timeStamp;
       t.samples.push({ t: now, y: p.clientY });
@@ -2061,8 +2270,11 @@ export function Reader({
     let timer: ReturnType<typeof setTimeout> | null = null;
     let lastY = window.scrollY;
     let heading: 1 | -1 | 0 = 0;
+    /** When the wheel or the scrollbar was last used: the pull is only for those, never for a page moved by hand since. */
+    let wheelAt = -1;
     const settle = () => {
       timer = null;
+      if (handAt.current >= wheelAt) return;
       if (touches > 0 || drag.current || glide.current || returning.current || landing.current) return;
       const all = sheetEls();
       if (all.length === 0) return;
@@ -2090,16 +2302,23 @@ export function Reader({
     };
     const onTouch = (e: TouchEvent) => {
       touches = e.touches.length;
-      if (touches > 0) {
-        if (timer) clearTimeout(timer);
-        timer = null;
-      } else soon();
+      if (timer) clearTimeout(timer);
+      timer = null;
+    };
+    const onWheel = () => (wheelAt = performance.now());
+    // A press on the window's own scrollbar lands on the document itself.
+    const onPress = (e: MouseEvent) => {
+      if (e.target === document.documentElement) wheelAt = performance.now();
     };
     window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('wheel', onWheel, { passive: true });
+    window.addEventListener('mousedown', onPress, { passive: true });
     for (const t of ['touchstart', 'touchend', 'touchcancel'] as const) window.addEventListener(t, onTouch, { passive: true });
     return () => {
       if (timer) clearTimeout(timer);
       window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('wheel', onWheel);
+      window.removeEventListener('mousedown', onPress);
       for (const t of ['touchstart', 'touchend', 'touchcancel'] as const) window.removeEventListener(t, onTouch);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2112,7 +2331,7 @@ export function Reader({
      * click that follows is not also a tap on the page, or catching a slide
      * would flash the controls up every time.
      */
-    const caught = stopGlide();
+    const caught = pagesRef.current ? stopTurning() : stopGlide();
     // A finger catching a slide: its click is not a tap either (touch is handled by the effect above).
     if (caught && e.pointerType !== 'mouse') swallowTap();
     if (!prefs.dragToScroll || e.pointerType !== 'mouse' || e.button !== 0) return;
@@ -2138,6 +2357,7 @@ export function Reader({
     const dy = e.clientY - d.y;
     // A few pixels of slop, so a click with a twitch in it is still a click.
     if (!d.moved && Math.abs(dy) < 4 && Math.abs(e.clientX - d.x) < 4) return;
+    handAt.current = performance.now();
     if (!d.moved) {
       d.moved = true;
       // Only once it is a drag: taken on pointerdown it would eat every click.
@@ -2261,6 +2481,10 @@ export function Reader({
     if (
       (change.width !== undefined && change.width !== prefs.width) ||
       (change.pagesZoom !== undefined && change.pagesZoom !== prefs.pagesZoom) ||
+      (change.sizeBy !== undefined && change.sizeBy !== prefs.sizeBy) ||
+      (change.widthPx !== undefined && change.widthPx !== prefs.widthPx) ||
+      (change.screenWidth !== undefined && change.screenWidth !== prefs.screenWidth) ||
+      (change.pagesPx !== undefined && change.pagesPx !== prefs.pagesPx) ||
       (change.rightToLeft !== undefined && change.rightToLeft !== prefs.rightToLeft) ||
       change.autoMode !== undefined
     )
@@ -2289,7 +2513,7 @@ export function Reader({
     const y = placeY(place.page, place.offset);
     if (y !== null) window.scrollTo(0, Math.max(0, y));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prefs.width, prefs.pagesZoom, layoutSig]);
+  }, [prefs.width, prefs.pagesZoom, prefs.sizeBy, prefs.widthPx, prefs.screenWidth, prefs.pagesPx, layoutSig]);
 
   useEffect(
     () => () => {
@@ -2542,6 +2766,7 @@ export function Reader({
         visible ? '' : 'chrome-off',
         prefs.scrollbar ? '' : 'no-scrollbar',
         prefs.dragToScroll ? 'draggable' : '',
+        refused && !readAnyway ? 'pages-refused' : '',
       ]
         .filter(Boolean)
         .join(' ')}
@@ -2607,6 +2832,79 @@ export function Reader({
         * again: one of the two is the other. The card the source question uses,
         * so it leaves the pages in view to check.
         */}
+      {/*
+        * The source sends this chapter out of order: the pages are hidden
+        * (`.pages-refused`), and the chapter's other sources are listed as
+        * soon as they are found. Read it anyway puts the pages back.
+        */}
+      {refused && !readAnyway && (
+        <div className="manga-source-check manga-refused" role="region" aria-labelledby="manga-refused-title">
+          <div className="manga-source-check-head">
+            <strong id="manga-refused-title">Pages out of order</strong>
+            <span className="meta">{refused.replace(/, so it was refused$/, '')}.</span>
+          </div>
+          <div className="manga-source-check-others">
+            {(!elsewhere || elsewhere.state === 'looking') && (
+              <span className="meta manga-looking">
+                <span className="manga-spinner" aria-hidden="true" /> Looking for chapter {chapter.number} on your other sources…
+              </span>
+            )}
+            {elsewhere?.state === 'failed' && (
+              <>
+                <span className="meta">Could not look: {elsewhere.message}</span>
+                <button className="btn" onClick={() => void findElsewhere()}>
+                  Look again
+                </button>
+              </>
+            )}
+            {elsewhere?.state === 'found' &&
+              (() => {
+                const rest = elsewhere.options.filter((o) => o.chapterId !== chapter.id);
+                if (rest.length === 0) {
+                  return (
+                    <span className="meta">
+                      {elsewhere.searched === 0
+                        ? 'None of your other sources has this series under the same name.'
+                        : `None of the ${elsewhere.searched} other source${elsewhere.searched === 1 ? '' : 's'} with this series lists chapter ${chapter.number} yet.`}
+                    </span>
+                  );
+                }
+                return (
+                  <>
+                    <span className="meta">Chapter {chapter.number} is on:</span>
+                    {rest.map((o) =>
+                      onElsewhere ? (
+                        <button key={`${o.sourceName}:${o.chapterId}`} className="btn primary" onClick={() => onElsewhere(o)}>
+                          {o.sourceName}
+                        </button>
+                      ) : (
+                        <span key={`${o.sourceName}:${o.chapterId}`} className="manga-flag good">
+                          {o.sourceName}
+                        </span>
+                      )
+                    )}
+                  </>
+                );
+              })()}
+          </div>
+          <div className="manga-source-check-actions">
+            <button className="btn subtle" onClick={() => setReadAnyway(true)}>
+              Read it anyway
+            </button>
+            {seriesId && (
+              <button
+                className="btn subtle"
+                onClick={() => void setOrderCheck(false)}
+                title="The pages are in order and the check is wrong about this series: stop checking it, on every device. The gear's More puts it back."
+              >
+                Don’t check this series
+              </button>
+            )}
+          </div>
+          {orderNote && <span className="meta">{orderNote}</span>}
+        </div>
+      )}
+
       {twin && !(sourceCheck && checking) && (
         <div className="manga-source-check" role="region" aria-labelledby="manga-twin-title">
           <div className="manga-source-check-head">
@@ -2672,6 +2970,22 @@ export function Reader({
               Go back
             </button>
           </div>
+          {kept && sourceCheck.reading && total !== null && (
+            <div className="manga-source-check-others">
+              <span className="meta">
+                The Local collection keeps chapter {chapter.number} with {kept.pages} page{kept.pages === 1 ? '' : 's'}; this copy has {total}.
+              </span>
+              <button
+                className="btn"
+                disabled={replacing}
+                title={`Save ${sourceCheck.sourceName}'s copy in the Local collection in place of the one kept. The kept one stays until this one is saved whole.`}
+                onClick={() => void replaceKept({ sourceName: sourceCheck.sourceName, chapterId: chapter.id })}
+              >
+                {replacing ? 'Asking…' : 'Keep this copy instead'}
+              </button>
+              {replaceNote && <span className="meta">{replaceNote}</span>}
+            </div>
+          )}
           {others && (
             <div className="manga-source-check-others">
               {(!elsewhere || elsewhere.state === 'looking') && (
@@ -2722,8 +3036,15 @@ export function Reader({
           above={behind.length}
           onClearAbove={clearAbove}
           onWrongPages={seriesId ? () => void fetchAgain() : undefined}
+          kept={sourceCheck?.reading ? null : kept}
+          onReplace={() => void replaceKept()}
+          onKeepLooking={(stop) => void keepLooking(stop)}
+          replacing={replacing}
+          replaceNote={replaceNote}
           refetching={refetching}
           refetchNote={refetchNote}
+          orderChecked={orderChecked}
+          onOrderCheck={seriesId && !preview ? (check) => void setOrderCheck(check) : undefined}
         />
       )}
 
@@ -2793,7 +3114,8 @@ export function Reader({
           className={`manga-strip${pagesMode ? ' paged' : ''}`}
           ref={strip}
           data-chapter-block={chapter.id}
-          style={{ '--page-width': `${prefs.width}%`, '--pages-zoom': prefs.pagesZoom / 100 } as React.CSSProperties}
+          // Read again at every redraw, and a resize redraws (`viewport`): a window moved to another screen takes that screen's size.
+          style={sizeStyle(prefs, { w: window.screen.availWidth, h: window.screen.availHeight }) as React.CSSProperties}
         >
           {behind.length > 0 && notices}
           {sheets

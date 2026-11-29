@@ -69,6 +69,12 @@ export function GamesTab({ session }: { session: Session }) {
       </div>
 
       {problem && <div className="banner">{problem}</div>}
+      {current.noticeActivity === 0 && (
+        <div className="banner">
+          Nothing here applies while Settings → Notifications → Notice what I'm doing on the PC is off: the app does not
+          look at which window is in front or which games are running.
+        </div>
+      )}
       {!local && (
         <div className="meta" style={{ marginBottom: 10 }}>
           These can only be changed from {serverPc()}.
