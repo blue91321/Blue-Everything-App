@@ -25,13 +25,14 @@ import { useAsync } from '@app/useAsync';
 import { beside, skippedBetween, skipTarget } from './chapter-nav.js';
 import { useBackStep } from '@app/view-history';
 import { isIncognito } from './incognito';
-import { useButtonMenu, type MenuItem } from '@app/ContextMenu';
+import { useButtonMenu, useContextMenu, type MenuItem } from '@app/ContextMenu';
 import { About } from './About';
 import { Cover } from './Cover';
 import { Icon } from './Icons';
 import { chapterText } from './judge';
 import { sourceLabel } from './Library';
 import { ageOf, manga, type SeriesSummary, type SourceChapter } from './manga-api';
+import { describeRules, onShelf, shelfMark, type ShelfDef } from './rules';
 import { SourceTrouble } from './SourceTrouble';
 import { Reader, type ElsewhereChapter } from './Reader';
 import { usePositionSaver } from './usePositionSaver';
@@ -48,6 +49,7 @@ import {
 } from './offline-store';
 import { ProgressRing } from './ProgressRing';
 import { WaitForChapter } from './WaitForChapter';
+import { forgetPrint } from './chapter-prints';
 import { logRead } from './reading-log';
 import { useConnectivity } from '@app/offline-sync';
 import { NEEDS } from './device-text';
@@ -65,6 +67,13 @@ const SAVE_AHEAD = [5, 10] as const;
  * storage spent on a guess.
  */
 const KEEP_READY = 3;
+
+/** "Dec 3", or "Dec 3 '25" for last year or earlier: short enough for two on a phone's row. */
+function shortDate(at: number): string {
+  const d = new Date(at);
+  const day = d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return d.getFullYear() >= new Date().getFullYear() ? day : `${day} '${String(d.getFullYear()).slice(2)}`;
+}
 
 const STATUS_LABEL: Record<SeriesSummary['status'], string> = {
   ongoing: 'ongoing',
@@ -143,7 +152,7 @@ export function Chapters({
   /** The library's summary of it: status, when it was checked, and whether that failed. */
   series?: SeriesSummary;
   /** The shelves on offer, drawn as chips on the head. Empty on an older server. */
-  libraries?: Array<{ id: string; name: string; hidden?: boolean }>;
+  libraries?: ShelfDef[];
   /** The source's page for it — Series details. */
   onDetails?: () => void;
   /** Unlinked or unfollowed from the ⋯, so the library behind this reloads. */
@@ -249,6 +258,8 @@ export function Chapters({
       : null;
   const { shown: oneEach, duplicates } = pickOnePerNumber(data?.chapters ?? [], place?.chapterId ?? null);
   const listed = oneRow ? oneEach : (data?.chapters ?? []);
+  // The list is the Local collection's (Source management's Read from first).
+  const fromKept = data?.primary === 'kept';
   /**
    * The copy of a chapter the list shows, when it shows one per number.
    *
@@ -635,6 +646,105 @@ export function Chapters({
     { label: 'Stop following', onSelect: () => void unfollow(), danger: true },
   ]);
 
+  /*
+   * One chapter's own menu (2026-12-24): the ⋯ on its row, or a right-click on
+   * the row or its tile. Asked for as a way out of a wrong chapter already
+   * downloaded: mark it unread, and delete the copies of it. One menu for the
+   * whole list, told which chapter as it is opened.
+   *
+   * A chapter is every entry with its number, as reading and keeping are, so
+   * an edition saved before the source was switched goes too.
+   */
+  const menuFor = useRef<SourceChapter | null>(null);
+  const deletedKept = new Set(kept?.deleted ?? []);
+  // A friend's copy reads the host's collection and does not change it.
+  const hostKeeps = archive.data?.onHost === true;
+
+  async function markChapter(c: SourceChapter, read: boolean) {
+    try {
+      // A place left in it would go on offering to continue a chapter you have not read.
+      if (!read && place?.chapter === c.number) await manga.reader.clearPosition(seriesId);
+      await logRead(seriesId, [c.number], logTitle, read);
+      list.reload();
+      onChanged?.();
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : 'that could not be saved');
+    }
+  }
+
+  async function deleteCopies(c: SourceChapter, fromCollection: boolean) {
+    const source = data ? sourceLabel(data.sourceName) : 'the source';
+    if (
+      fromCollection &&
+      !confirm(
+        `Delete chapter ${chapterText(c.number)} from the Local collection, with every other copy of it here?\n\n` +
+          `It is not saved again from ${source} unless you ask. Switch the series to another source and it is saved from there.`
+      )
+    )
+      return;
+    setProblem(null);
+    try {
+      const same = (data?.chapters ?? []).filter((x) => x.number === c.number).map((x) => x.id);
+      const here = Object.entries(saved).filter(([, s]) => s.number === c.number).map(([key]) => key);
+      const ids = [...new Set([...same, ...here])].filter((x) => x !== c.id);
+      const answer = await manga.reader.deleteCopies(seriesId, c, { kept: fromCollection, saved: here, also: ids });
+      // What this device remembers of its pages, compared to notice one chapter showing another's.
+      for (const x of [c.id, ...ids]) forgetPrint(seriesId, x);
+      if (!answer.cleared) setProblem(`Chapter ${chapterText(c.number)} is out of the Local collection, but Windows would not delete some of its files.`);
+      list.reload();
+      archive.reload();
+    } catch (error) {
+      setProblem(`Chapter ${chapterText(c.number)} could not be deleted: ${error instanceof Error ? error.message : 'no answer'}`);
+    }
+  }
+
+  async function keepAgain(c: SourceChapter) {
+    try {
+      await manga.archive.keepAgain(seriesId, c.number);
+      archive.reload();
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : 'could not keep it');
+    }
+  }
+
+  const chapterItems = (): MenuItem[] => {
+    const c = menuFor.current;
+    if (!c) return [];
+    const same = (data?.chapters ?? []).filter((x) => x.number === c.number);
+    const onDevice = Object.values(saved).some((s) => s.number === c.number);
+    const onPc = same.some((x) => x.cached);
+    const inCollection = onThePc.has(c.number);
+    const where = [onDevice ? 'this device' : null, onPc ? 'the PC' : null].filter(Boolean).join(' and ');
+    return [
+      isIncognito()
+        ? { label: `Mark ${c.read ? 'unread' : 'read'} (incognito is on)`, onSelect: () => undefined, disabled: true }
+        : { label: c.read ? 'Mark unread' : 'Mark read', onSelect: () => void markChapter(c, !c.read) },
+      ...(where
+        ? [{ label: `Delete the downloaded copy (${where})`, onSelect: () => void deleteCopies(c, false) }]
+        : inCollection
+          ? []
+          : [{ label: 'No downloaded copy to delete', onSelect: () => undefined, disabled: true }]),
+      ...(inCollection
+        ? [
+            hostKeeps
+              ? { label: "In the host's Local collection", onSelect: () => undefined, disabled: true }
+              : { label: 'Delete from the Local collection…', onSelect: () => void deleteCopies(c, true), danger: true },
+          ]
+        : []),
+      ...(deletedKept.has(c.number) && !hostKeeps ? [{ label: 'Save in the Local collection again', onSelect: () => void keepAgain(c) }] : []),
+    ];
+  };
+  const chapterMenu = useButtonMenu(chapterItems);
+  const chapterRightClick = useContextMenu(chapterItems);
+  const openChapterMenu = (c: SourceChapter) => (event: React.MouseEvent) => {
+    menuFor.current = c;
+    chapterMenu.open(event);
+  };
+  const rightClickChapter = (c: SourceChapter) => (event: React.MouseEvent) => {
+    menuFor.current = c;
+    chapterRightClick.onContextMenu(event);
+  };
+
   const [shelving, setShelving] = useState(false);
 
   /*
@@ -913,6 +1023,8 @@ export function Chapters({
         </button>
       </div>
       {menu.menu}
+      {chapterMenu.menu}
+      {chapterRightClick.menu}
 
       <div className="manga-chapters-head">
         <Cover path={coverPath} title={series?.title ?? data?.seriesTitle ?? ''} size={64} />
@@ -990,7 +1102,16 @@ export function Chapters({
                   </option>
                 ))}
               </select>
-              {libraries.map((l) => {
+              {/* A shelf that fills itself is said and not offered: it takes nothing by hand. */}
+              {libraries
+                .filter((l) => l.rules && onShelf(series, l.id, libraries, Date.now()))
+                .map((l) => (
+                  <span key={l.id} className="manga-shelf-chip by-rule" title={`Here by the shelf’s own filters. ${describeRules(l.rules, libraries)}`}>
+                    {shelfMark(l)}
+                    {l.name}
+                  </span>
+                ))}
+              {libraries.filter((l) => !l.rules).map((l) => {
                 const on = onShelves.includes(l.id);
                 return (
                   <button
@@ -1001,13 +1122,13 @@ export function Chapters({
                     onClick={() => void setShelves(on ? onShelves.filter((x) => x !== l.id) : [...onShelves, l.id])}
                   >
                     {on ? '✓ ' : '+ '}
-                    {l.hidden ? '◌ ' : ''}
+                    {shelfMark(l)}
                     {l.name}
                   </button>
                 );
               })}
               {libraries.length === 0 && (
-                <span className="meta">No shelves yet — make one on the More tab.</span>
+                <span className="meta">No shelves yet — make one under More → Shelves.</span>
               )}
             </div>
           )}
@@ -1208,6 +1329,7 @@ export function Chapters({
                 className={`manga-chapter-tile${c.read ? ' read' : ''}${here ? ' started' : ''}`}
                 title={[c.name, c.scanlator, job?.problem].filter(Boolean).join(' · ')}
                 onClick={() => read(c, here && sameCopy && place ? { page: place.page, offset: place.offset } : null)}
+                onContextMenu={rightClickChapter(c)}
               >
                 <span className="manga-chapter-tile-number">{chapterText(c.number)}</span>
                 <span className="meta">{under}</span>
@@ -1265,13 +1387,32 @@ export function Chapters({
           return (
             // Two buttons in a row rather than one inside another, which no
             // browser will render: the chapter, and saving it.
-            <div key={c.id} className={`manga-chapter-row${c.read ? ' read' : ''}${here ? ' started' : ''}`}>
+            <div key={c.id} className={`manga-chapter-row${c.read ? ' read' : ''}${here ? ' started' : ''}`} onContextMenu={rightClickChapter(c)}>
               <button
                 className="manga-chapter-open"
                 // Resumed at the page only on the copy that page was counted on.
                 onClick={() => read(c, here && sameCopy && place ? { page: place.page, offset: place.offset } : null)}
               >
                 <span className="title truncate">{c.name}</span>
+                {fromKept ? (
+                  /*
+                   * Read from the Local collection, the row is two dates (2026-12-14,
+                   * asked for on the phone): when it came out and when it was kept,
+                   * shortened to fit. Where it was read and that it is in the
+                   * collection are left out, since every row here is.
+                   */
+                  <span className="meta">
+                    {[
+                      c.uploadedAt ? `rel ${shortDate(c.uploadedAt)}` : null,
+                      c.keptAt ? `add ${shortDate(c.keptAt)}` : deletedKept.has(c.number) ? 'deleted' : c.kept === false ? 'not kept yet' : null,
+                      here && place ? (sameCopy ? `p. ${place.page + 1}/${place.pages}` : 'you were here') : null,
+                      c.read ? 'read' : null,
+                      job?.problem ?? null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                ) : (
                 <span className="meta">
                   {c.scanlator ? `${c.scanlator} · ` : ''}
                   {c.uploadedAt ? new Date(c.uploadedAt).toLocaleDateString() : ''}
@@ -1285,9 +1426,18 @@ export function Chapters({
                   {here && place ? (sameCopy ? ` · page ${place.page + 1} of ${place.pages}` : ' · you were here') : ''}
                   {c.read ? (c.readOn ? ` · read on ${c.readOn}` : ' · read') : ''}
                   {/* Kept on the PC for good, which the ✓ beside it is not about. */}
-                  {onThePc.has(c.number) ? ' · in the Local collection' : ''}
+                  {onThePc.has(c.number) ? ' · in the Local collection' : deletedKept.has(c.number) ? ' · deleted from the Local collection' : ''}
                   {job?.problem ? ` · ${job.problem}` : ''}
                 </span>
+                )}
+              </button>
+              <button
+                className="manga-chapter-more"
+                aria-label={`More for ${c.name}`}
+                aria-haspopup="menu"
+                onClick={openChapterMenu(c)}
+              >
+                <Icon.more />
               </button>
               {offlineSupported && (
                 <button

@@ -3,7 +3,7 @@
  */
 import { z } from 'zod';
 import { patchOf } from './patch.js';
-import { NudgeQuality } from './attention.js';
+import type { NudgeQuality } from './attention.js';
 
 /* ------------------------------------------------------------------ */
 /* Vault                                                               */

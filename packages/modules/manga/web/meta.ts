@@ -33,6 +33,6 @@ export const panels: PanelMeta[] = [
   {
     id: 'manga:shelf',
     label: 'My shelf',
-    hint: 'your library, or just the starred ones — set on the Manga tab',
+    hint: 'your library, your favorites or one shelf — set under Manga → More → Shelves',
   },
 ];

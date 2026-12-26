@@ -17,6 +17,7 @@ const SERVER = [
   'smoke',
   'peer-check',
   'manga-check',
+  'archive-check',
   'notes-check',
   'integrations-check',
   'modules-check',
@@ -29,19 +30,27 @@ const SERVER = [
   'weather-check',
   'code-check',
   'blueprints-check',
+  'attention-devices-check',
 ];
 
 const runs = [
   ...SERVER.map((name) => ({ name, args: ['run', name, '-w', '@everything/server'] })),
+  // The Linux agent's rules are pure, so they are checked on whichever machine runs this.
+  { name: 'linux-check', args: ['run', 'linux-check', '-w', '@everything/agent'] },
+  // Windows only, and passes elsewhere: scripts in a throwaway folder, and an icon for three seconds.
+  { name: 'tray-check', args: ['run', 'tray-check', '-w', '@everything/agent'] },
+  // A file the agent imports and the desktop downloads leave out stopped a release (2026-12-26): found here now.
+  { name: 'desktop-files', command: 'node', args: ['scripts/package-desktop.mjs', '--check'] },
+  { name: 'linux-files', command: 'node', args: ['scripts/package-desktop.mjs', '--linux', '--check'] },
   { name: 'publish-check', args: ['run', 'publish-check'] },
 ];
 
 const results = [];
-for (const { name, args } of runs) {
+for (const { name, command = 'npm', args } of runs) {
   console.log(`\n=== ${name} ===\n`);
   const started = Date.now();
   // `shell` because npm is npm.cmd on Windows.
-  const { status } = spawnSync('npm', args, { stdio: 'inherit', shell: true });
+  const { status } = spawnSync(command, args, { stdio: 'inherit', shell: true });
   results.push({ name, ok: status === 0, seconds: ((Date.now() - started) / 1000).toFixed(1) });
 }
 

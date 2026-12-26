@@ -18,6 +18,7 @@ import {
   isArchived,
   keptChapterInfo,
   keptEntry,
+  keepDeletedChapter,
   unflagReplacement,
   keptSeries,
   isRunning as archiveRunning,
@@ -272,6 +273,17 @@ export function archiveRoutes(app: FastifyInstance): void {
     if (!Number.isFinite(number)) return reply.code(400).send({ error: 'which chapter?' });
     unflagReplacement(id, number, mangaIdFor(read(), id));
     return { kept: keptChapterInfo(id, number, mangaIdFor(read(), id)) };
+  });
+
+  /** Keep a chapter deleted by hand after all, fetched again from the series' own source. */
+  app.post('/api/manga/:id/kept/again', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (isGuest) return reply.code(403).send({ error: "The Local collection is the host's." });
+    const number = (request.body as { number?: unknown } | null)?.number;
+    if (typeof number !== 'number' || !Number.isFinite(number)) return reply.code(400).send({ error: 'which chapter?' });
+    if (!keepDeletedChapter(id, number, mangaIdFor(read(), id))) return reply.code(404).send({ error: 'that chapter was not deleted from the Local collection' });
+    workArchive();
+    return { ok: true };
   });
 
   /** Work the queue now, rather than waiting for the sweep. */

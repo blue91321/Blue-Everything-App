@@ -143,7 +143,7 @@ export function Settings({
         ))}
       </div>
 
-      {tab === 'general' && <GeneralTab name={session.displayName ?? null} fallback={session.defaultName ?? 'user'} local={session.local} />}
+      {tab === 'general' && <GeneralTab name={session.displayName ?? null} fallback={session.defaultName ?? 'user'} local={session.local} host={session.copy === null} />}
       {tab === 'notifications' && <NotificationsTab session={session} />}
       {tab === 'devices' && <DevicesTab session={session} onChanged={onChanged} />}
       {tab === 'games' && <GamesTab session={session} />}

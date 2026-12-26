@@ -155,26 +155,31 @@ export function App() {
   /*
    * Whether each section that asks is set up — what decides a tile appearing on
    * Home by default. Asked of every feature's sections up front, here above the
-   * early returns, and again whenever anything changes; a feature that is off
-   * answers by failing, which counts as not set up.
+   * early returns, and again whenever anything changes. Only of what is running
+   * here: Just Manga has no Connections, and asked it about Spotify each time.
    */
   const [sectionsReady, setSectionsReady] = useState<Record<string, boolean>>({});
   // Which sections are doing something now — a dot beside them. See `SectionMeta.live`.
   const [sectionsLive, setSectionsLive] = useState<Record<string, boolean>>({});
   // Menu groups folded or opened by hand this visit; otherwise each starts as Settings says. See `menu-groups.ts`.
   const [toggledGroups, setToggledGroups] = useState<Record<string, boolean>>(readToggled);
+  // An older server does not say what runs, so all of them are asked.
+  const running = session ? (session.features ?? webFeatures.map((f) => f.id)).join(',') : undefined;
   useEffect(() => {
+    if (running === undefined) return;
+    const on = running.split(',');
+    const asked = webFeatures.filter((f) => on.includes(f.id));
     let alive = true;
     const ask = async () => {
       const pairs = await Promise.all(
-        webFeatures.flatMap((f) =>
+        asked.flatMap((f) =>
           (f.sections ?? [])
             .filter((s) => s.ready)
             .map(async (s) => [`${f.id}#${s.id}`, await s.ready!().catch(() => false)] as const)
         )
       );
       const live = await Promise.all(
-        webFeatures.flatMap((f) =>
+        asked.flatMap((f) =>
           (f.sections ?? [])
             .filter((s) => s.live)
             .map(async (s) => [`${f.id}#${s.id}`, await s.live!().catch(() => false)] as const)
@@ -191,7 +196,8 @@ export function App() {
      * that names none is asked on every change; `all` (the server saying it
      * does not know what changed) reaches every listener regardless.
      */
-    const sections = webFeatures.flatMap((f) => f.sections ?? []).filter((s) => s.ready || s.live);
+    const sections = asked.flatMap((f) => f.sections ?? []).filter((s) => s.ready || s.live);
+    if (sections.length === 0) return;
     const watch = sections.every((s) => s.watch)
       ? [...new Set(sections.flatMap((s) => s.watch ?? []))]
       : undefined;
@@ -200,7 +206,7 @@ export function App() {
       alive = false;
       off();
     };
-  }, []);
+  }, [running]);
 
   /* ==== 2. The menu: edit mode, folders, the logo, the drawer and its width ================== */
 
@@ -651,6 +657,7 @@ export function App() {
       <Onboarding
         screens={offered}
         shown={session.onboarding.shown}
+        justManga={session.onboarding.justManga === true}
         name={session.displayName ?? null}
         defaultName={session.defaultName ?? 'user'}
         local={session.local}
@@ -1046,6 +1053,18 @@ function Pairing({ onPaired, note }: { onPaired: () => void; note: string | null
     <form className="pair" onSubmit={submit}>
       <h1>Connect this device</h1>
       {note && <p className="banner">{note}</p>}
+      {/*
+        A link code (`…/#link=…`, `LinkedServers.tsx`) opened in a browser
+        rather than pasted: it is the address of the server that made it, so
+        it lands here. Said plainly, and as the test it is: this page opening
+        means the PC that opened it reaches that server over Tailscale.
+      */}
+      {/(?:^#|&)link=/.test(location.hash) && (
+        <p className="banner">
+          This is a link code for linking two Blue Everything servers, not a sign-in link. Paste the whole address into Manga → More → Sharing on your
+          own Blue Everything. That this page opened at all means your PC can reach theirs over Tailscale.
+        </p>
+      )}
       <p>
         Opened a sign-in link someone sent you? It signs you in by itself; if it did not, ask them for a new one.
       </p>

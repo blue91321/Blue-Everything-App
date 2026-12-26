@@ -57,6 +57,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { launchArgs, launchEnv } from '@everything/shared/launch';
 
 const user32 = koffi.load('user32.dll');
 const shell32 = koffi.load('shell32.dll');
@@ -232,6 +233,16 @@ function utf16Field(value: string, length: number): number[] {
 
 export class TrayUnavailable extends Error {}
 
+/** A script's own switches: `{ Open: true }` is `-Open`. */
+type ScriptParams = Record<string, string | boolean>;
+
+/**
+ * How long Restart or Stop has to end this process before the icon is put back.
+ * They take a second or two; a PC busy with a game takes longer to start
+ * PowerShell and list its processes.
+ */
+const LEFT_BEHIND_MS = 30_000;
+
 export interface Tray {
   destroy(): void;
   /** Stop, as the menu's Stop does: the icon goes first, so none is left behind. */
@@ -295,43 +306,26 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
  * (`*>>` via `-Command`), not a `>>` on the cmd line: `start /b` hands the new
  * process cmd's handles, and cmd's were `ignore`, so a shell redirect there
  * creates the file and captures nothing — which is a worse kind of empty than
- * no file at all. The log comes out UTF-16, because that is what PowerShell
+ * no file at all. A log another script still holds is passed over for the next
+ * (`shared/src/launch.ts`), never a reason not to run. The log comes out UTF-16, because that is what PowerShell
  * writes; it reads fine and is not worth another layer to change.
  *
  * `-ExecutionPolicy Bypass` because the scripts are unsigned and sitting in a
  * cloned folder; the default policy would refuse them.
  */
-function runScript(name: string, args: string[] = []): ChildProcess {
+function runScript(name: string, params: ScriptParams = {}): ChildProcess {
   const script = resolve(repoRoot, 'scripts', name);
   const log = resolve(repoRoot, 'logs', 'tray.log');
   // `start.ps1` makes this, but the tray can run before it ever has — and a
   // redirect into a folder that isn't there fails the whole command.
   mkdirSync(dirname(log), { recursive: true });
 
-  // Single-quoted for PowerShell, which does no expansion inside them, with
-  // embedded quotes doubled. These paths contain spaces and, on this machine,
-  // a OneDrive folder — neither is hypothetical.
-  const quoted = (value: string): string => `'${value.replace(/'/g, "''")}'`;
-  const command = `& ${quoted(script)} ${args.join(' ')} *>> ${quoted(log)}`;
-
-  const child = spawn(
-    'cmd.exe',
-    [
-      '/c',
-      'start',
-      '/b',
-      // `start` reads a lone quoted argument as the window title. The empty one
-      // is what stops it taking the program name for a title instead.
-      '""',
-      'powershell.exe',
-      '-NoProfile',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-Command',
-      command,
-    ],
-    { detached: true, stdio: 'ignore', windowsHide: true }
-  );
+  const child = spawn('cmd.exe', launchArgs(), {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+    env: { ...process.env, ...launchEnv(script, params, log) },
+  });
 
   child.unref();
   return child;
@@ -351,7 +345,14 @@ function runScript(name: string, args: string[] = []): ChildProcess {
  */
 export const desktopOnly = !existsSync(resolve(repoRoot, 'packages', 'server'));
 
-export function createTray(options: { tooltip: string; onOpen: () => void; copies?: TrayCopies }): Tray {
+export function createTray(options: {
+  tooltip: string;
+  onOpen: () => void;
+  copies?: TrayCopies;
+  /** For `tray-check`, which must not stop the app it is run beside. */
+  run?: typeof runScript;
+  leftBehindMs?: number;
+}): Tray {
   const instance = GetModuleHandleW(null);
   const className = 'EverythingAgentTray';
 
@@ -560,11 +561,11 @@ export function createTray(options: { tooltip: string; onOpen: () => void; copie
     const copy = choice >= MENU_COPY_FIRST ? copies[choice - MENU_COPY_FIRST] : undefined;
     if (copy) options.copies?.toggle(copy);
     if (choice === MENU_RESTART) {
-      if (desktopOnly) leave('desktop.ps1', ['-Restart']);
+      if (desktopOnly) leave('desktop.ps1', { Restart: true });
       else leave('restart.ps1');
     }
     if (choice === MENU_STOP) {
-      if (desktopOnly) leave('desktop.ps1', ['-Stop']);
+      if (desktopOnly) leave('desktop.ps1', { Stop: true });
       else leave('stop.ps1');
     }
   }
@@ -581,10 +582,22 @@ export function createTray(options: { tooltip: string; onOpen: () => void; copie
    * same bug: the icon was removed on the strength of a script that never ran,
    * leaving an app with no way to reach it and no clue why. An icon that stays
    * put is a much better failure than one that vanishes.
+   *
+   * **Still being here is the only sure sign it failed (2026-12-24).** The exit
+   * code below is cmd's, which hands PowerShell off and leaves with 0 whatever
+   * PowerShell then does, so a Restart that ended on its first line looked like
+   * one that worked and the icon stayed away. Both scripts end this process, so
+   * if it is here after `LEFT_BEHIND_MS` they did not run.
    */
-  function leave(script: string, args: readonly string[] = []): void {
+  function leave(script: string, params: ScriptParams = {}): void {
     remove();
-    const child = runScript(script, [...args]);
+    const child = (options.run ?? runScript)(script, params);
+
+    const leftBehind = setTimeout(() => {
+      if (destroyed) return;
+      if (add(NIM_ADD)) console.error(`[tray] ${script} did not stop this app, so the icon is back. Its log is in logs, tray.log`);
+    }, options.leftBehindMs ?? LEFT_BEHIND_MS);
+    leftBehind.unref();
 
     child.on('error', (error) => {
       console.error(`[tray] could not run ${script}: ${error.message}`);
@@ -618,7 +631,7 @@ export function createTray(options: { tooltip: string; onOpen: () => void; copie
 
   return {
     quit(): void {
-      if (desktopOnly) leave('desktop.ps1', ['-Stop']);
+      if (desktopOnly) leave('desktop.ps1', { Stop: true });
       else leave('stop.ps1');
     },
     destroy(): void {

@@ -6,7 +6,7 @@
  *
  * - **A loop of wires.** A wire back is allowed ("nudge, wait, check again" is
  *   a real thing to want), so not every loop is a warning. One with nothing
- *   waiting in it is: a run stops itself after fifty boxes in a row with no
+ *   waiting in it is: a run stops itself after 400 boxes in a row with no
  *   pause, and says so, but better to know before. One that waits but has no
  *   way out goes until it is stopped. One that waits and has a check that can
  *   leave it is what "again while I hold it" looks like, and is left alone.
@@ -35,7 +35,7 @@ export interface LoopWarning {
 /** Boxes that wait, which is what makes a loop through them something other than a spin. */
 const PAUSES = new Set(['wait', 'ask']);
 /** Boxes that go every way out in turn, so no single way out is a way of leaving. */
-const ALL_WAYS = new Set(['sequence', 'repeat']);
+const ALL_WAYS = new Set(['sequence', 'repeat', 'list-each']);
 
 /** Run wires as a map of where each box leads, by every way out. */
 function leadsTo(graph: Graph): Map<string, string[]> {
@@ -112,21 +112,22 @@ export function loopWarnings(graph: Graph): LoopWarning[] {
   for (const list of loopsOf(graph)) {
     const group = new Set(list);
     const names = [...new Set(list.map((id) => nameOf(byId.get(id)!)))].slice(0, 4).join(', ');
-    const repeat = list.find((id) => byId.get(id)!.type === 'repeat');
+    // Only through its own Each does it nest: by its way on after the last, going round again is a plain loop.
+    const repeat = list.find((id) => ['repeat', 'list-each'].includes(byId.get(id)!.type) && graph.wires.some((w) => w.from === id && w.pin === 'each' && group.has(w.to)));
     const waits = list.some((id) => PAUSES.has(byId.get(id)!.type));
     const out = hasWayOut(graph, group, byId);
     if (repeat) {
       warnings.push({
         level: 'danger',
         nodes: list,
-        text: `A Repeat leads back round to itself (${names}), so every go starts another Repeat inside the last. Wire the loop's end to nothing instead: the Repeat already goes again.`,
+        text: `A ${nameOf(byId.get(repeat)!)} leads back round to itself (${names}), so every go starts another inside the last. Wire the loop's end to nothing instead: it already goes again.`,
       });
       if (!out) for (const id of list) endless.add(id);
     } else if (!waits) {
       warnings.push({
         level: 'danger',
         nodes: list,
-        text: `These boxes go round in a loop with nothing waiting in it (${names}). A run stops itself after 50 boxes and says so. Put a Wait in the loop.`,
+        text: `These boxes go round in a loop with nothing waiting in it (${names}). A run stops itself after 400 boxes and says so. Put a Wait in the loop.`,
       });
     } else if (!out) {
       warnings.push({

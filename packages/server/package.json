@@ -5,6 +5,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
+    "attention-devices-check": "tsx src/cli/attention-devices-check.ts",
     "dev": "tsx watch src/main.ts",
     "start": "tsx src/main.ts",
     "pair": "tsx src/cli/pair.ts",
@@ -25,6 +26,7 @@
     "code-check": "node --import tsx ../modules/code/server/cli/check.ts",
     "blueprints-check": "node --import tsx ../modules/blueprints/server/cli/check.ts",
     "manga-check": "node --import tsx ../modules/manga/server/cli/check.ts",
+    "archive-check": "node --import tsx ../modules/manga/server/cli/archive-check.ts",
     "trips-check": "node --import tsx ../modules/trips/server/cli/check.ts",
     "calendar-check": "node --import tsx ../modules/calendar/server/cli/check.ts"
   },

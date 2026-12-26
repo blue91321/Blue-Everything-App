@@ -37,6 +37,25 @@
   gap: 2px;
   padding: 4px 10px;
   flex: 1;
+  /*
+   * The list scrolls when the window is shorter than it, or Settings, last in
+   * it, is off the bottom with no way to get there. No bar, as asked. `contain`
+   * keeps the page behind from scrolling once the list reaches an end.
+   */
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.drawer nav::-webkit-scrollbar {
+  display: none;
+}
+
+/* Rows keep their height, and the list scrolls instead of squeezing them. */
+.drawer nav > * {
+  flex-shrink: 0;
 }
 
 .drawer nav button {

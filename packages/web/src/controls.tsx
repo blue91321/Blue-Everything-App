@@ -78,3 +78,35 @@ export function PushChoice({
     </div>
   );
 }
+
+/**
+ * A date that may be left empty, with a button that empties it.
+ *
+ * iOS's date wheel has no way back to "no day": its Reset returns to the
+ * value the field already has, so once a day is picked an optional date
+ * could never be optional again (a trip's first day, 2026-11-30). The button
+ * shows only while there is a day to take away, and says what it leaves.
+ */
+export function OptionalDate({
+  value,
+  label,
+  empty = 'No date',
+  onChange,
+}: {
+  value: string;
+  label: string;
+  /** What the button says, for the state it leaves: "No date", "Same day". */
+  empty?: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <span className="optional-date">
+      <input type="date" value={value} aria-label={label} onChange={(e) => onChange(e.target.value)} />
+      {value && (
+        <button className="btn subtle" type="button" aria-label={`${label}: ${empty.toLowerCase()}`} onClick={() => onChange('')}>
+          ✕ {empty}
+        </button>
+      )}
+    </span>
+  );
+}

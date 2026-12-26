@@ -24,5 +24,9 @@ npm run bench -w @everything/agent    # what one poll costs
 | `src/cli/` | Try-it scripts: `tray-try`, `overlay-try`, `sound-try`, `popup-check`. |
 
 **It only observes.** It reads window titles and process names; it never
-records the screen, and never closes, kills or types into anything. The one
-exception is the voice package's `agent/actions.ts`.
+records the screen, and never closes, kills or types into anything. The
+exceptions are the blueprints package's agent half, only when a blueprint says
+so: `agent/keys.ts` and `agent/machine.ts` act on the PC, and
+`agent/pictures.ts` takes pictures of one window, which stay in memory, and
+`agent/reading.ts` reads the text in one and gives the blueprint the words. `agent/word-file.ts`
+reads a word list a blueprint names.

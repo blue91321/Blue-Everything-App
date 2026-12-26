@@ -8,8 +8,8 @@
  * was made as.
  *
  * Shown over everything until finished, on any copy whose onboarding is not
- * done (a friend's new copy starts that way; yours starts done, having been set
- * up before this existed). **Settings → General → Go through setup again**
+ * done (a new install and a friend's new copy start that way; one set up before this
+ * existed is done). **Settings → General → Go through setup again**
  * starts it over. The answers are kept on the server (`onboarding.ts`), so
  * every device of one person agrees, and finishing on the phone finishes it.
  *
@@ -56,6 +56,7 @@ const fromTime = (value: string) => {
 export function Onboarding({
   screens,
   shown,
+  justManga = false,
   name,
   defaultName,
   local,
@@ -65,6 +66,8 @@ export function Onboarding({
   screens: OnboardingScreen[];
   /** What it shows now: null for everything. */
   shown: string[] | null;
+  /** The Just Manga download: what it is for was chosen on the download page, so it is not asked. */
+  justManga?: boolean;
   /** The display name so far, if one was chosen before. */
   name: string | null;
   /** What they are called if they skip it: the name the host gave this copy, or "user". */
@@ -82,7 +85,7 @@ export function Onboarding({
   const steps: Step[] = [
     'name',
     ...(wantsInstall() ? (['install'] as const) : []),
-    'parts',
+    ...(justManga ? [] : (['parts'] as const)),
     ...(isMobile() ? [] : (['closing'] as const)),
     ...asked.map((p) => `package:${p.id}` as const),
     'notify',

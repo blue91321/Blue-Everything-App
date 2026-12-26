@@ -32,6 +32,8 @@ export function readShared(): SharedRatings {
 /** One copy's whole set, replacing what it said before. An empty set takes it out. */
 export function setShared(copy: string, ratings: Record<string, { rating: number; title: string }>): void {
   const all = readShared();
+  // Handed over at every sweep as well as on a change, and usually the same.
+  if (JSON.stringify(all[copy]?.ratings ?? {}) === JSON.stringify(ratings)) return;
   if (Object.keys(ratings).length === 0) delete all[copy];
   else all[copy] = { at: Date.now(), ratings };
   writeFileAtomic(FILE, JSON.stringify(all));

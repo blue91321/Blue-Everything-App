@@ -11,6 +11,7 @@
     "publish-check": "node scripts/publish-check.mjs",
     "checks": "node scripts/run-checks.mjs",
     "desktop-zip": "node scripts/package-desktop.mjs",
+    "linux-zip": "node scripts/package-desktop.mjs --linux",
     "typecheck": "tsc --noEmit -p packages/server && tsc --noEmit -p packages/agent && tsc --noEmit -p packages/web",
     "features": "node --import tsx packages/server/src/cli/features.ts",
     "features-check": "node --import tsx packages/server/src/cli/features-check.ts"
@@ -25,8 +26,8 @@
     "@esbuild-kit/core-utils": {
       "esbuild": "^0.25.12"
     },
-    "glob": "14.0.3",
-    "minimatch": "11.0.3",
-    "@isaacs/nonrecursive-glob-match": "1.0.3"
+    "glob": "14.0.6",
+    "minimatch": "11.0.10",
+    "@isaacs/nonrecursive-glob-match": "1.1.0"
   }
 }

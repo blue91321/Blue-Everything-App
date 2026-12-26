@@ -34,7 +34,9 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { dataDir, isGuest, writeFileAtomic } from '@everything/server/module-api';
 import type { SeriesIds, SeriesStatus } from './identity.js';
-import { DEFAULT_LANGUAGES, type SuwayomiMode } from './sources.js';
+import { DEFAULT_LANGUAGES, rememberLanguages, type SuwayomiMode } from './sources.js';
+import { cleanHome, type HomeRow } from '../web/home-rows.js';
+import { cleanRules, type RuleSet } from '../web/rules.js';
 
 const STORE = join(dataDir, 'manga.json');
 
@@ -270,7 +272,13 @@ export type SeriesSource = {
 };
 
 /** What the Dashboard card lists — see `Store.shelfShow`. */
-export type ShelfShow = 'all' | 'favourites';
+export type ShelfShow = 'all' | 'favourites' | `shelf:${string}`;
+
+/** What the card was asked to show, or null when that is nothing it can: a shelf has to be one there is. */
+export function cleanShelfShow(value: unknown, libraries: Array<{ id: string }>): ShelfShow | null {
+  if (value === 'all' || value === 'favourites') return value;
+  return libraries.find((l) => value === `shelf:${l.id}`) ? (value as ShelfShow) : null;
+}
 
 /**
  * How it is ordered: the Library tab's own order on this device, or a fixed one.
@@ -321,14 +329,55 @@ export interface MangaLibrary {
    * the shelf itself always shows what is on it.
    */
   hidden?: boolean;
+  /**
+   * A shelf that fills itself (2026-12-22): what is on it is whatever passes
+   * these, worked out each time it is asked (`web/rules.ts`), and no series
+   * carries its id. Absent on a shelf filled by hand. **Empty is not absent**:
+   * rules that would not read leave a shelf that holds nothing and says so,
+   * rather than one that quietly turned into a hand-filled one.
+   */
+  rules?: RuleSet;
+  /**
+   * A display case (2026-12-22): its series in the order they were arranged,
+   * which outranks every sort. Which series are on it is still
+   * `Series.libraries`, as for any shelf filled by hand, so everything that asks
+   * about membership is none the wiser; this says only where each one stands.
+   * One on the shelf and missing here stands last, and one here and no longer
+   * followed is passed over. Never beside `rules`.
+   */
+  order?: string[];
 }
 
-/**
- * On a hidden shelf, and so kept out of everything that shows the library
- * without being asked to: *Everything* on the Library tab, the Dashboard's
- * shelf card and its "landed lately", and the task and reminder a new chapter
- * raises. Hidden wins over any visible shelf it is also on — see `hidden`.
- */
+/** A list of series as sent, down to ones there are, each once. Null when it is not a list. */
+export function cleanOrder(raw: unknown, series: ReadonlyArray<{ id: string }>): string[] | null {
+  if (!Array.isArray(raw)) return null;
+  const known = new Set(series.map((s) => s.id));
+  return [...new Set(raw.filter((id): id is string => typeof id === 'string' && known.has(id)))];
+}
+
+/** Stand exactly these in a display case, in this order: the order, and each series' own list of shelves. */
+export function fillCase(shelf: MangaLibrary, order: string[], series: Array<{ id: string; libraries?: string[] }>): void {
+  shelf.order = order;
+  const inside = new Set(order);
+  for (const s of series) {
+    const on = s.libraries?.includes(shelf.id) === true;
+    if (inside.has(s.id) === on) continue;
+    const next = on ? s.libraries!.filter((id) => id !== shelf.id) : [...(s.libraries ?? []), shelf.id];
+    if (next.length > 0) s.libraries = next;
+    else delete s.libraries;
+  }
+}
+
+/** After a series' shelves were set from its own page: last in each display case it joined, and out of each it left. */
+export function followShelves(libraries: MangaLibrary[], series: { id: string; libraries?: string[] }): void {
+  for (const l of libraries) {
+    if (!l.order) continue;
+    const on = series.libraries?.includes(l.id) === true;
+    if (on === l.order.includes(series.id)) continue;
+    l.order = on ? [...l.order, series.id] : l.order.filter((id) => id !== series.id);
+  }
+}
+
 /** Which series a new chapter notifies about — see `Store.releaseNudgesFor`. */
 export interface ReleaseScope {
   favourites: boolean;
@@ -350,18 +399,6 @@ export function cleanReleaseScope(raw: unknown, libraries: Array<{ id: string }>
   const shelves = Array.isArray(r.shelves) ? [...new Set(r.shelves.filter((id): id is string => typeof id === 'string' && known.has(id)))] : [];
   const favourites = r.favourites === true;
   return favourites || shelves.length ? { favourites, shelves } : null;
-}
-
-/** Whether a new chapter of this series notifies, by the scope alone (the off switch and hidden shelves are asked separately). */
-export function inReleaseScope(scope: ReleaseScope | null, series: { favourite?: boolean; libraries?: string[] }): boolean {
-  if (!scope) return true;
-  if (scope.favourites && series.favourite === true) return true;
-  return scope.shelves.some((id) => series.libraries?.includes(id) === true);
-}
-
-export function isPutAway(store: { libraries: MangaLibrary[] }, series: { libraries?: string[] }): boolean {
-  if (!series.libraries?.length) return false;
-  return store.libraries.some((l) => l.hidden === true && series.libraries!.includes(l.id));
 }
 
 /** Whether a series' chapters are left unchecked for pages out of order (`Series.trustOrder`), followed or a glimpse. */
@@ -493,7 +530,8 @@ export type Store = {
    */
   readAheadChapters: number;
   /**
-   * What the Dashboard card shows: your whole shelf, or only the starred ones.
+   * What the Dashboard card shows: your whole shelf, only the starred ones, or
+   * one shelf (`shelf:<id>`), which reads as `all` once that shelf is removed.
    *
    * `all` by default rather than `favourites`, because a fresh install has
    * nothing starred and a card that opens empty is a card you take off again.
@@ -529,6 +567,8 @@ export type Store = {
   shelfNewFirst: boolean;
   /** The card's own "Favourites on top", pinned only, like the box above. Off by default. */
   shelfFavFirst: boolean;
+  /** The rows on the manga screen's Home (`web/home-rows.ts`), or null while nobody has changed them. */
+  home: HomeRow[] | null;
   /**
    * Whether a new chapter raises a nudge at all. On unless switched off, which
    * is what it always did. Off, chapters are still noticed and recorded — the
@@ -575,6 +615,14 @@ export type Store = {
    * share. See `/api/manga/host/ratings`.
    */
   shareRatingsWithCopies: boolean;
+  /**
+   * Whether the ratings shared, with copies and with linked servers alike,
+   * include series on a hidden shelf. Off unless chosen: a shelf is hidden to
+   * keep it out of sight, and a rating shared by name says you read it.
+   */
+  shareHiddenRatings: boolean;
+  /** The same for the Local collection and the chapter catalogue, with linked servers (`hidden.ts`). Off unless chosen. */
+  shareHiddenCollection: boolean;
   /**
    * How the Local collection keeps pictures: as the source sent them, or made
    * smaller (`compress.ts`). Only chapters kept from then on; what is kept
@@ -671,6 +719,7 @@ function emptyStore(): Store {
     shelfSort: 'follow',
     shelfNewFirst: true,
     shelfFavFirst: false,
+    home: null,
     releaseNudges: true,
     releaseNudgesFor: { ...DEFAULT_RELEASE_SCOPE, shelves: [] },
     autoUpdateExtensions: true,
@@ -678,6 +727,8 @@ function emptyStore(): Store {
     autoKeepFavourites: false,
     autoKeepMinRating: null,
     shareRatingsWithCopies: false,
+    shareHiddenRatings: false,
+    shareHiddenCollection: false,
     archiveQuality: 'original',
     browseSource: null,
     libraries: [],
@@ -707,6 +758,7 @@ export function isRating(value: unknown): value is number {
 
 export function read(): Store {
   const store = readStored();
+  rememberLanguages(store.readLanguages);
   if (!isGuest) return store;
   return {
     ...store,
@@ -718,10 +770,27 @@ export function read(): Store {
   };
 }
 
+/**
+ * Where the Local collection is kept, as the library last said. `archiveRoot`
+ * is asked several times for every kept page and series, and answering it with
+ * a whole `read()` parsed 2.5MB each time: 8ms, times two for each of 923
+ * series in `promoteFullyKept`, was seven seconds with the server answering
+ * nothing. Set by every good read and every write; a read that failed says
+ * nothing about it, so it never moves the collection back to the default.
+ */
+let archiveFolder: string | null | undefined;
+export function archiveFolderNow(): string | null {
+  if (archiveFolder === undefined) archiveFolder = read().archiveFolder;
+  return archiveFolder;
+}
+const folderIn = (parsed: Partial<Store>): string | null =>
+  typeof parsed.archiveFolder === 'string' && parsed.archiveFolder.trim() ? parsed.archiveFolder : null;
+
 function readStored(): Store {
   if (!existsSync(STORE)) return emptyStore();
   try {
     const parsed = JSON.parse(readFileSync(STORE, 'utf8').replace(/^\uFEFF/, '')) as Partial<Store>;
+    archiveFolder = folderIn(parsed);
     return {
       suwayomiUrl: typeof parsed.suwayomiUrl === 'string' && parsed.suwayomiUrl ? parsed.suwayomiUrl : null,
       suwayomiJar: typeof parsed.suwayomiJar === 'string' && parsed.suwayomiJar ? parsed.suwayomiJar : null,
@@ -738,12 +807,12 @@ function readStored(): Store {
        * chapters of somebody else's bandwidth fetched from one tap.
        */
       readAheadChapters: clampReadAhead(parsed.readAheadChapters),
-      shelfShow: parsed.shelfShow === 'favourites' ? 'favourites' : 'all',
+      shelfShow: cleanShelfShow(parsed.shelfShow, Array.isArray(parsed.libraries) ? parsed.libraries : []) ?? 'all',
       shelfSort: clampShelfSort(parsed.shelfSort),
       shelfNewFirst: parsed.shelfNewFirst !== false,
       shelfFavFirst: parsed.shelfFavFirst === true,
-      archiveFolder:
-        typeof parsed.archiveFolder === 'string' && parsed.archiveFolder.trim() ? parsed.archiveFolder : null,
+      home: cleanHome(parsed.home, Array.isArray(parsed.libraries) ? parsed.libraries : []),
+      archiveFolder,
       releaseNudges: parsed.releaseNudges !== false,
       releaseNudgesFor:
         'releaseNudgesFor' in parsed
@@ -754,6 +823,8 @@ function readStored(): Store {
       autoKeepFavourites: parsed.autoKeepFavourites === true,
       autoKeepMinRating: isRating(parsed.autoKeepMinRating) ? parsed.autoKeepMinRating : null,
       shareRatingsWithCopies: parsed.shareRatingsWithCopies === true,
+      shareHiddenRatings: parsed.shareHiddenRatings === true,
+      shareHiddenCollection: parsed.shareHiddenCollection === true,
       archiveQuality: isQuality(parsed.archiveQuality) ? parsed.archiveQuality : 'original',
       browseSource: typeof parsed.browseSource === 'string' && parsed.browseSource ? parsed.browseSource : null,
       glimpses: Array.isArray(parsed.glimpses)
@@ -765,10 +836,16 @@ function readStored(): Store {
           }))
         : [],
       libraries: Array.isArray(parsed.libraries)
-        ? parsed.libraries.filter(
-            (l: unknown): l is MangaLibrary =>
-              typeof (l as MangaLibrary)?.id === 'string' && typeof (l as MangaLibrary)?.name === 'string'
-          )
+        ? parsed.libraries
+            .filter(
+              (l: unknown): l is MangaLibrary =>
+                typeof (l as MangaLibrary)?.id === 'string' && typeof (l as MangaLibrary)?.name === 'string'
+            )
+            .map(({ order, ...l }) => {
+              if (l.rules !== undefined) return { ...l, rules: cleanRules(l.rules) ?? { match: 'all' as const, rules: [] } };
+              // An order that would not read is an empty one: still a display case, in the order things joined it.
+              return order === undefined ? l : { ...l, order: Array.isArray(order) ? order.filter((id): id is string => typeof id === 'string') : [] };
+            })
         : [],
       ignoredSources: Array.isArray(parsed.ignoredSources)
         ? parsed.ignoredSources.filter(
@@ -843,6 +920,8 @@ export function write(next: Store): void {
     } else if (s.failingSince !== undefined) delete s.failingSince;
   }
   writeFileAtomic(STORE, `${JSON.stringify(next, null, 2)}\n`);
+  rememberLanguages(next.readLanguages);
+  archiveFolder = folderIn(next);
 }
 
 /* ---- reading positions, in a file of their own ---- */
@@ -927,4 +1006,24 @@ export function findExisting(store: Store, ids: SeriesIds): Series | undefined {
 /** Have we already raised this chapter of this series? */
 export function alreadyRaised(store: Store, seriesId: string, chapter: string): boolean {
   return store.links.some((l) => l.seriesId === seriesId && l.chapter === chapter);
+}
+
+/**
+ * Chapters deleted as wrong that the source has since withdrawn (2026-12-24):
+ * the newest seen goes back to the newest there is, and they no longer count as
+ * announced. MangaFox listed a chapter 128 beside 110 of a series and took it
+ * down again; with 128 left as the newest seen, 111 to 128 would each have come
+ * out in silence. A place left in one is a place nowhere, so it goes too.
+ */
+export function forgetRelease(seriesId: string, chapters: readonly number[], newest: number): void {
+  const store = read();
+  const row = store.series.find((s) => s.id === seriesId);
+  if (!row) return;
+  const wrong = new Set(chapters);
+  if (row.latestChapter !== null && Number(row.latestChapter) > newest && wrong.has(Number(row.latestChapter))) row.latestChapter = String(newest);
+  if (row.sourceChapter !== null && row.sourceChapter > newest && wrong.has(row.sourceChapter)) row.sourceChapter = newest;
+  store.links = store.links.filter((l) => l.seriesId !== seriesId || !wrong.has(Number(l.chapter)));
+  write(store);
+  const place = readPositions()[seriesId];
+  if (place && wrong.has(place.chapter)) writePosition(seriesId, null);
 }

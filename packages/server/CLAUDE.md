@@ -207,6 +207,27 @@ report on a process that is being killed. It asks the server whether it can
 restart before offering, so the button is disabled with a reason rather than
 failing when pressed.
 
+**It is always there now, and works from the phone (2026-12-24).** At the foot
+of Settings → General (`RestartCard` in `views/settings/Restart.tsx`), asked for
+after a restart done over AnyDesk through the tray icon that never happened.
+
+- **Any device signed in to the host's copy may** (`mayRestart` in
+  `routes/restart.ts`), the rule managing people already had. It was this PC
+  only, which is no use to somebody away from it. The request carries nothing:
+  no path, no parameter. Copies, copies' keys, linked servers and the browser
+  extension may not, and updating and switching packages are still this PC's.
+- **`startedAt` is how a restart is known to have happened.** The card says
+  *Running since…*, and after a press asks every two seconds until it changes:
+  *Restarted*, or *It did not restart* when the server never went away for a
+  minute, or that nothing has answered for four. The path is in `NEVER_KEPT`,
+  since a kept answer would be read as the app being back.
+- **A failed rebuild no longer leaves the app stopped.** `start.ps1` builds
+  after the stop, and threw when it failed, with nobody at the PC to see. It
+  starts with the last build's screens when they are whole (`Test-LastBuild`),
+  and builds again next time.
+- **Never let a test POST to `/api/restart`**: it runs `restart.ps1` on the real
+  app, whichever data folder the test uses. `smoke` asks `mayRestart` instead.
+
 `start.ps1` watches `packages/modules` as well as `packages/web/src`, or a
 deleted package's tab would stay on screen until something unrelated changed —
 and it records the module **count** beside the build, because a deleted folder
@@ -539,7 +560,20 @@ chosen.
 **Sharing ratings is off unless chosen**, as asked, per copy. On, a copy hands
 the host its whole set (`shared-ratings.ts`, `data/manga-shared-ratings.json`
 on the host, the only writer), and a series' page shows "Rated by sam 8/10".
-Off takes the set back out, so off means nobody sees them. Sharing with other
+Off takes the set back out, so off means nobody sees them. **Series on a
+hidden shelf are left out** unless `shareHiddenRatings` (2026-12-26): one
+switch for copies and linked servers alike, decided in one place
+(`ratedToShare`, manga's `shelves.ts`). It is not part of a link's `share`,
+because that is sent to the other side, and would tell them hidden shelves
+exist. A shelf, a star, a rating and every sweep hand the set over again
+(`republishRatings`), so hiding a shelf takes back what was already told; a
+linked server holds what it fetched for up to an hour. **The Local collection
+and the chapter catalogue leave them out too**, for linked servers, unless
+`shareHiddenCollection` (manga's `hidden.ts`): the list, the chapters, the
+pages and the cover each ask it, since a page is asked for by number. Each
+switch shows under the thing it qualifies, only while that is shared. Copies
+on this PC still see all of the host's Local collection, which is the one
+they read and add to. Sharing with other
 servers and exporting to MyAnimeList or AniList are on the card, disabled and
 marked as coming: the first waits on linking servers, the second on
 registering an app with MyAnimeList.
@@ -578,8 +612,14 @@ keeping Tasks added only Tasks.
 
 **A new copy opens on onboarding** (`Onboarding.tsx`, state in `onboarding.ts`):
 install to the Home Screen, what's on, then notifications and quiet hours,
-last, in the order asked for. The host starts done, having been set up before
-it existed; **Settings → General → Go through setup again** starts it over.
+last, in the order asked for. **A brand-new host does too** (2026-12-26,
+`beginSetup`): it started done, right for the one PC set up before onboarding
+existed, so everybody who downloaded the app was noticed without being asked.
+`main.ts` asks whether the database has any table before migrating
+(`isNewDatabase`); if not, `onboarding.json` is written as not done and
+`notice_activity` starts at 0, since the agent is running before anyone could
+answer. A host with no file and an old database is still done. A Just Manga
+download is not asked what it is for (`justManga` on the session). **Settings → General → Go through setup again** starts it over.
 Kept per copy on the server, so every device of one person agrees.
 
 **The notifications step asks first whether they want any** (2026-11-09),
@@ -833,9 +873,41 @@ not. A server that shares reading but not copying refuses a request marked
 read can be kept by a server that wanted to, and the card's wording does not
 claim otherwise.
 
+**A guide, on Manga → More → Sharing** (2026-11-29, asked for as "something to
+guide through the process of linking"). `LinkedServers.tsx` moved from
+`views/settings/` to the PWA's root so the manga package can import it
+(`@app/LinkedServers`, as `NotifyKinds` is): Settings → People draws it
+compact, More → Sharing `guided`, as four numbered steps, the same links and
+switches either way. The steps are mostly Tailscale, which is the hard part
+and which the app cannot do: (1) this server published by `tailscale serve`
+(ticked from `own`), (2) each side shares its PC with the other's tailnet in
+the admin console (Machines, ⋯, Share; a shared machine is reachable by the
+other tailnet but cannot reach into it, which is why both ways are needed),
+(3) *I'll make the code* or *They sent me a code*, (4) the checks and
+switches. Once a server is linked the steps fold under **Link another
+server**.
+
+Each link shows **two checks that tick themselves**: *your server can reach
+theirs* (`theirs` set and no `problem`) and *their server can reach yours*,
+from **`seenAt`**, the `lastSeenAt` of the key they hold (`seenTimes`), which
+`/api/peers` now returns. A failing check names the side that has still to
+share its PC. The first `/api/peer/hello` from a link each boot announces
+`all`, so the second check ticks without a reload. `peer-check` asserts both
+sides see `seenAt`.
+
+**"Browse from" remembers a linked server**: `PUT /api/manga/browse/source`
+takes `peer:<link>` while that link stands (404 otherwise), and the GET falls
+back to the Local collection once it is gone; the screen does the same for one
+that stopped sharing its collection, after `useLinkedPeers` says `loaded`.
+**Read their Local collection** on a link opens Browse on it. Ratings with
+each linked server are also a checkbox on Downloads → Local collection and
+ratings, the same `share.ratings`. A link code opened in a browser lands on
+the maker's sign-in screen, which now says what it is (`#link=` in
+`Pairing`), and that the page loading means Tailscale reaches their PC.
+
 **Not built yet**: a friend's copy on this PC reading linked servers (the links
-are the host's), sharing *more* of the catalogue than counts (a mapped source's
-whole list), and a remembered "Browse from" for a linked server.
+are the host's; More → Sharing says so on a copy), and sharing *more* of the
+catalogue than counts (a mapped source's whole list).
 **Not verified**: two real PCs on two tailnets (`peer-check` runs both on this
 one), and the receiving side laying a linked server's counts over its own,
 which runs from the sweep; `peer-check` proves only the sending route.
@@ -864,6 +936,14 @@ shares a process with the server. If that boundary is ever crossed, the server
 stops being movable — so don't cross it.
 
 `src/config.ts` is the only file allowed to read `process.env`.
+
+**It remembers which versions it has run** (`version-history.ts`,
+`data/version-history.json`, 2026-12-05): at each start, the version is
+added with the time when it differs from the last one, the last twenty kept,
+and `/api/session` carries the last five as `versions` for a bug report's
+diagnostics. Asked for after a report said only "since I updated", with no
+way to tell from what. History begins on the first start of a server that has
+this; what ran before was never written down and is not guessed.
 
 ### Live updates between devices
 
@@ -1123,6 +1203,57 @@ grows becomes a wall of struck-through names where four revoked "iPhone" entries
 are indistinguishable, so the record can be closed once it has been read. Local
 only, like minting, and the button asks first: it is the only irreversible thing
 on that screen and it sits next to one that isn't.
+
+### More than one agent (2026-11-29)
+
+`attention-devices.ts`, for a Steam Frame beside the PC. The attention state
+was one value and whichever agent reported last set it, which is right for one
+agent and a coin toss for two: the PC says `in-game`, the headset says `free`
+ten seconds later, every flip writes a sample and tells blueprints the game
+ended, and a nudge goes to whichever asked while the other was quiet. The
+desktop client on a second PC of yours had the same flaw, unnoticed.
+
+The route keeps each device's latest report (keyed by `deviceId`, `this-pc`
+for the local agent) and judges **the combination of the fresh ones** (heard
+from in 90 seconds; a sleeping device drops out by itself):
+
+- **A game on any device holds nudges**, including a game streamed from the PC
+  to the headset, which is in-game on the PC while the headset looks idle.
+- Otherwise **the device you are at describes the moment**: of the devices
+  you are present at, the one touched last. One that cannot measure idle time
+  (`idleUnknown`) is present while awake, since a headset sleeps when it comes
+  off, and ranks after any that can. The same moment reads the same from
+  either device's report, so the combined state does not flip with who spoke.
+- **Away only when every fresh device says so**, so the phone is not buzzed
+  while you sit in the headset.
+- **A device's stopping point counts when its new state is the combined one**,
+  and never while a game runs anywhere.
+- **What was running is recorded per device** (`own`), so each device's games
+  and paths reach the Games screen as it saw them.
+
+**With one device fresh, its report comes back untouched** (the same object),
+so one agent behaves exactly as before; `smoke` runs on that path.
+
+**A delivered nudge is echoed to the other devices you are at** (`echoTo`,
+`takeEchoes`): handed back on each one's next report, within two minutes, once,
+and only while it is still delivered or acknowledged, so a nudge snoozed on the
+Dashboard in between is not put back up nor acknowledged over the snooze.
+That is what puts it on whichever screen is in front of you, the PC's popup and
+the headset's notification both.
+
+**A device that cannot show a popup is handed nothing** (`cannotShow`: a
+headset in SteamOS's game mode, a Windows session with no desktop).
+`collectDeliverable` takes `{ toast: false }` for it and returns before marking
+anything delivered; it is left out of the echoes; and when every device you are
+at is like that (`reachable: false`) and no game is running, the moment is
+judged as away, so a due nudge goes to the phone rather than waiting or being
+swallowed. A game still holds everything. One Windows agent whose popup failed
+to start used to have its nudges marked delivered and lost; it now reaches the
+phone the same way.
+
+`npm run attention-devices-check -w @everything/server` drives the rules with
+made-up devices and clocks (in `npm run checks`). **Not verified with two real
+agents**: no second agent ran against a server here.
 
 ### A held nudge is re-checked before it lands
 

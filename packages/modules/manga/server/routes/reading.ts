@@ -16,6 +16,7 @@ import { SourceError, effectiveUrl } from '../sources.js';
 import { DEFAULT_BASE_URL } from '../suwayomi.js';
 import { suwayomiProcess } from '../process.js';
 import {
+  cachedChapterIds,
   cachedPage,
   cachedPageList,
   chapterIsComplete,
@@ -27,14 +28,14 @@ import {
   readAheadAt,
   rememberChapter,
 } from '../page-cache.js';
-import { archivedPage, archivedPageList, keptChapterList, refetchKeptChapter } from '../archive.js';
+import { archivedPage, archivedPageList, deleteKeptChapter, keptChapterList, refetchKeptChapter } from '../archive.js';
 import { promoteFullyKept, readsFromKept } from '../primary.js';
 import type { SourceChapter } from '../sources.js';
 import { currentPagePath, forgetPositions } from '../page-path.js';
 
 /** A chapter id as the reader sends it with a page (`c`): Suwayomi's, which is a number. */
 const CHAPTER_ID = /^\d{1,20}$/;
-import { happenedAt, hostFetch, hostJson, hostKept, mangaIdFor, reader } from './shared.js';
+import { happenedAt, hostFetch, hostJson, hostKept, mangaIdFor, reader, refillDeleted } from './shared.js';
 
 export function readingRoutes(app: FastifyInstance): void {
   /* ---- reading ---- */
@@ -84,8 +85,9 @@ export function readingRoutes(app: FastifyInstance): void {
     const keptList = (row: NonNullable<typeof fromKept>, extra: SourceChapter[] = []) => {
       const kept = keptChapterList(row.id, row.source!.mangaId) ?? [];
       const numbers = new Set(kept.map((c) => c.number));
-      const chapters: Array<SourceChapter & { kept: boolean }> = [
-        ...kept.map((c) => ({ id: c.chapterId, number: c.number, name: c.name, uploadedAt: null, scanlator: null, kept: c.done })),
+      const cached = cachedChapterIds(id);
+      const chapters: Array<SourceChapter & { kept: boolean; keptAt?: number | null }> = [
+        ...kept.map((c) => ({ id: c.chapterId, number: c.number, name: c.name, uploadedAt: c.uploadedAt, scanlator: null, kept: c.done, keptAt: c.keptAt })),
         ...extra.filter((c) => !numbers.has(c.number)).map((c) => ({ ...c, kept: false })),
       ];
       const read_ = new Set(row.readChapters);
@@ -98,7 +100,7 @@ export function readingRoutes(app: FastifyInstance): void {
         position: readPositions()[id] ?? null,
         chapters: chapters
           .sort((a, b) => b.number - a.number)
-          .map((c) => ({ ...c, read: read_.has(c.number), readOn: readOn.get(c.number) ?? null })),
+          .map((c) => ({ ...c, read: read_.has(c.number), readOn: readOn.get(c.number) ?? null, cached: cached.has(c.id) })),
       };
     };
     if (fromKept && refresh !== '1') return keptList(fromKept);
@@ -175,6 +177,8 @@ export function readingRoutes(app: FastifyInstance): void {
       if (fromKept) return keptList(fromKept, chapters);
       const read_ = new Set(ctx.series.readChapters);
       const readOn = new Map(ctx.series.readLog.map((r) => [r.chapter, r.source]));
+      // Which are in the reading cache, so the list can offer to delete that copy.
+      const cached = cachedChapterIds(id);
       return {
         seriesTitle: ctx.series.title,
         sourceName: ctx.series.source!.sourceName,
@@ -184,7 +188,7 @@ export function readingRoutes(app: FastifyInstance): void {
           // Newest first, which is how every reader in this space lists them and
           // how anybody following a running series wants to see it.
           .sort((a, b) => b.number - a.number)
-          .map((c) => ({ ...c, read: read_.has(c.number), readOn: readOn.get(c.number) ?? null })),
+          .map((c) => ({ ...c, read: read_.has(c.number), readOn: readOn.get(c.number) ?? null, cached: cached.has(c.id) })),
       };
     } catch (error) {
       if (error instanceof SourceError) return reply.code(502).send({ error: error.message });
@@ -514,6 +518,36 @@ export function readingRoutes(app: FastifyInstance): void {
       if (error instanceof SourceError) return reply.code(502).send({ error: error.message });
       throw error;
     }
+  });
+
+  /**
+   * Delete this PC's copies of a chapter, without fetching it again (2026-12-24):
+   * for a wrong chapter that is already downloaded. The reading cache's always;
+   * the Local collection's only with `kept=1`, by number, since that is how it
+   * is kept. `also` is the source's other entries for the same number. The
+   * device deletes its own saved copy itself.
+   */
+  app.delete('/api/manga/:id/chapters/:chapterId/copies', async (request, reply) => {
+    const { id, chapterId } = request.params as { id: string; chapterId: string };
+    const query = request.query as { number?: string; kept?: string; also?: string };
+    const also = (query.also ?? '').split(',').filter(Boolean).slice(0, 50);
+    if (![chapterId, ...also].every((c) => CHAPTER_ID.test(c))) return reply.code(400).send({ error: 'which chapter?' });
+    const store = read();
+    if (!store.series.some((s) => s.id === id) && !store.glimpses.some((g) => g.id === id)) return reply.code(404).send({ error: 'no such series' });
+    const ids = new Set([chapterId, ...also]);
+    let kept: ReturnType<typeof deleteKeptChapter> = null;
+    if (query.kept === '1') {
+      if (isGuest) return reply.code(403).send({ error: "The Local collection is the host's, so only the host deletes from it." });
+      const number = Number(query.number);
+      if (!query.number || !Number.isFinite(number)) return reply.code(400).send({ error: 'which chapter?' });
+      kept = deleteKeptChapter(id, number, mangaIdFor(store, id));
+      if (!kept) return reply.code(404).send({ error: 'that chapter is not in the Local collection' });
+      for (const c of kept.ids) ids.add(c);
+    }
+    let cached = 0;
+    for (const c of ids) if (forgetChapter(id, c)) cached += 1;
+    if (kept) refillDeleted(id);
+    return { cached, kept: kept !== null, cleared: kept?.cleared ?? true };
   });
 
   /**

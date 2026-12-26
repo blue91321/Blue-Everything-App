@@ -77,7 +77,7 @@ import { isAbsolute, join } from 'node:path';
 import { readdir, stat } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
 import { dataDir, nameFor, writeFileAtomic } from '@everything/server/module-api';
-import { read, trustsOrder } from './library.js';
+import { archiveFolderNow, forgetRelease, read, trustsOrder } from './library.js';
 import { sharedPage } from './page-fetch.js';
 import { cachedPageAnywhere } from './page-cache.js';
 import { sameChapterTwice } from '../web/duplicate-pages.js';
@@ -94,8 +94,8 @@ export const DEFAULT_ARCHIVE_ROOT = join(dataDir, 'manga-archive');
  * A constant would be read at import and could never follow the setting, which
  * is the same trap `features.ts` describes about resolving the feature set at
  * module load — except this one has an obvious fix, because nothing here is
- * structural. The cost is one small JSON read per call, on paths that are
- * already doing disk work.
+ * structural. What the library last said (`archiveFolderNow`), not a read of
+ * it: the library file grew to 2.5MB, and this is asked for every kept page.
  *
  * The setting is only honoured when it is absolute. A relative path would
  * resolve against the server's working directory, and Task Scheduler starts
@@ -103,7 +103,7 @@ export const DEFAULT_ARCHIVE_ROOT = join(dataDir, 'manga-archive');
  * would quietly build an archive somewhere nobody would ever look.
  */
 export function archiveRoot(): string {
-  const chosen = read().archiveFolder;
+  const chosen = archiveFolderNow();
   return chosen && isAbsolute(chosen) ? chosen : DEFAULT_ARCHIVE_ROOT;
 }
 
@@ -148,6 +148,12 @@ export interface ArchiveChapter {
   /** Why the last attempt failed, kept beside the chapter it could not fill. */
   error: string | null;
   at: number;
+  /**
+   * When the source says the chapter came out (2026-12-14), for the dates on a
+   * list read from the Local collection. Taken as the chapter is listed, and
+   * filled in by the sweep on chapters kept before this was recorded.
+   */
+  uploadedAt?: number | null;
   /**
    * The source's other entries for this number, which are not fetched: see
    * `pickEdition`. Kept so a reader that opened one of those still reads this
@@ -199,6 +205,18 @@ export interface ArchiveChapter {
   replace?: { at: number; from?: ElsewhereChapter; tried?: number; note?: string | null };
   /** Replaced by `replaceChapter`: when, how many pages it had, and from where the new copy came. */
   replaced?: { at: number; was: number; by: string };
+  /**
+   * Deleted by hand (2026-12-24, `deleteKeptChapter`), for a chapter that was
+   * the wrong one. The entry stays, with no pages, so the sweep does not fetch
+   * the same wrong chapter back: it is left alone for as long as the source
+   * still lists `chapterId`. A source that does not is another source, the
+   * series having been switched, and it is fetched from there (`startArchive`).
+   *
+   * `gone` once the source followed lists no chapter of this number at all: it
+   * leaves every list then, being nowhere to read, while the entry goes on
+   * keeping that same copy out should the source put it back.
+   */
+  removed?: { at: number; gone?: boolean };
 }
 
 export interface PeerCopyOf {
@@ -425,6 +443,13 @@ export function keptEntry(seriesId: string): { title: string; source: NonNullabl
   return manifest?.source ? { title: manifest.title, source: manifest.source } : null;
 }
 
+/** Whether each of many series is kept, from one read of the index: `isArchived` reads it for every one asked. */
+export function keptLookup(): (seriesId: string, mangaId?: string | null) => boolean {
+  const ids = new Set(readIndex().series.map((s) => s.seriesId));
+  const mangas = keptMangaIds();
+  return (seriesId, mangaId) => ids.has(seriesId) || (!!mangaId && mangas.has(mangaId));
+}
+
 /** The Suwayomi ids of everything kept, for the library's "On this PC" filter. */
 export function keptMangaIds(): Set<string> {
   const ids = new Set<string>();
@@ -433,6 +458,12 @@ export function keptMangaIds(): Set<string> {
     if (id) ids.add(id);
   }
   return ids;
+}
+
+/** One kept series by its Suwayomi id, from the index alone: `keptSeries` reads every manifest, 55ms for 20 series, too slow to ask for each page. */
+export function keptByMangaId(mangaId: string): { seriesId: string; mangaId: string; title: string } | null {
+  const entry = readIndex().series.find((e) => mangaIdOf(e) === mangaId);
+  return entry ? { seriesId: entry.seriesId, mangaId, title: entry.title } : null;
 }
 
 /**
@@ -491,16 +522,22 @@ export function keptChapters(mangaId: string): Array<{ chapterId: string; number
 export function keptChapterList(
   seriesId: string,
   mangaId?: string | null
-): Array<{ chapterId: string; number: number; name: string; done: boolean }> | null {
+): Array<{ chapterId: string; number: number; name: string; done: boolean; uploadedAt: number | null; keptAt: number | null }> | null {
   const folder = folderOf(seriesId, mangaId);
   const manifest = folder ? readManifest(folder) : null;
   if (!manifest) return null;
-  return manifest.chapters.map((c) => ({
-    chapterId: c.chapterId,
-    number: c.number,
-    name: c.name,
-    done: c.done && !c.refetch && !c.refused,
-  }));
+  return manifest.chapters.filter((c) => !c.removed?.gone).map((c) => {
+    const done = c.done && !c.refetch && !c.refused;
+    return {
+      chapterId: c.chapterId,
+      number: c.number,
+      name: c.name,
+      done,
+      uploadedAt: c.uploadedAt ?? null,
+      // When it was last written: kept, or fetched again over a copy found wanting.
+      keptAt: done && c.at > 0 ? c.at : null,
+    };
+  });
 }
 
 /**
@@ -598,7 +635,7 @@ export function startArchive(
   series: { id: string; title: string; source: { adapter: string; mangaId: string; sourceName: string; title: string } | null },
   chapters: readonly ChapterToArchive[],
   keptFor = 'you'
-): { queued: number; already: number } {
+): { queued: number; already: number; gone: number } {
   if (!SAFE_ID.test(series.id)) throw new Error('not a series id');
 
   const index = readIndex();
@@ -645,6 +682,7 @@ export function startArchive(
         number,
         name: pick.name,
         chapterId: pick.id,
+        uploadedAt: pick.uploadedAt ?? null,
         folder: chapterFolder(number),
         pages: [],
         expected: null,
@@ -653,6 +691,18 @@ export function startArchive(
         at: 0,
       };
       manifest.chapters.push(have);
+    } else if (have.removed) {
+      // Deleted by hand: not from the source that still lists the one deleted.
+      if (group.some((c) => c.id === have!.chapterId)) {
+        delete have.removed.gone;
+        continue;
+      }
+      const pick = pickEdition(group);
+      have.chapterId = pick.id;
+      have.name = pick.name;
+      have.uploadedAt = pick.uploadedAt ?? null;
+      delete have.sameAs;
+      delete have.removed;
     } else if (!have.done && !group.some((c) => c.id === have!.chapterId)) {
       // The edition it was fetching has gone from the source. Its half-fetched
       // pages were never a whole chapter; one that is there is fetched instead.
@@ -664,6 +714,11 @@ export function startArchive(
       have.expected = null;
     }
     const kept = have;
+    // Kept before release dates were recorded, or listed without one then.
+    if (kept.uploadedAt == null) {
+      const listed = group.find((c) => c.id === kept.chapterId) ?? pickEdition(group);
+      if (listed.uploadedAt != null) kept.uploadedAt = listed.uploadedAt;
+    }
     const others = group.map((c) => c.id).filter((id) => id !== kept.chapterId);
     if (others.length > 0) kept.sameAs = [...new Set([...(kept.sameAs ?? []), ...others])];
 
@@ -692,10 +747,19 @@ export function startArchive(
     queued += 1;
   }
 
+  /*
+   * Deleted by hand, and the source has no chapter of that number: it leaves
+   * the list (`removed.gone`). Never from an empty answer, which is a source
+   * failing rather than a series with no chapters.
+   */
+  const gone = byNumber.size === 0 ? [] : manifest.chapters.filter((c) => c.removed && !c.removed.gone && !byNumber.has(c.number));
+  for (const c of gone) c.removed!.gone = true;
+
   manifest.chapters.sort((a, b) => a.number - b.number);
   writeManifest(entry.folder, manifest);
   writeIndex(index);
-  return { queued, already };
+  if (gone.length > 0) forgetRelease(series.id, gone.map((c) => c.number), Math.max(...byNumber.keys()));
+  return { queued, already, gone: gone.length };
 }
 
 /**
@@ -920,6 +984,8 @@ export interface SeriesProgress {
    * two different places.
    */
   savedChapters: number[];
+  /** Deleted by hand, and so not fetched again from the source they came from. */
+  deleted: number[];
   /** Who asked for it to be kept, by display name, or "you". See `nameFor`. */
   keptFor: string[];
   /** Chapters saved from another source than the series' own, by source. */
@@ -954,7 +1020,9 @@ export function seriesProgress(seriesId: string, mangaId?: string | null, asking
     title: manifest?.title ?? entry.title,
     folder: entry.folder,
     addedAt: entry.addedAt,
-    chapters: chapters.length,
+    // One deleted by hand is not one that is missing.
+    chapters: chapters.filter((c) => !c.removed).length,
+    deleted: chapters.filter((c) => c.removed && !c.removed.gone).map((c) => c.number),
     complete: chapters.filter((c) => c.done).length,
     failed: chapters.filter((c) => !c.done && c.error !== null).length,
     pages,
@@ -1182,7 +1250,7 @@ function noteFailure(item: QueueItem, full: string, final = false): boolean {
   if (!folder) return gaveUp;
   const manifest = readManifest(folder);
   const chapter = manifest?.chapters.find((c) => c.chapterId === item.chapterId);
-  if (!manifest || !chapter) return gaveUp;
+  if (!manifest || !chapter || chapter.removed) return gaveUp;
   chapter.error = message;
   chapter.at = Date.now();
   writeManifest(folder, manifest);
@@ -1224,6 +1292,34 @@ async function tryElsewhere(item: QueueItem, tools: ArchiveTools): Promise<void>
   writeIndex(fresh);
 }
 
+/**
+ * Write one chapter being fetched into its series' manifest as it is **now**.
+ *
+ * Fetching a chapter takes minutes, and it used to write back the manifest it
+ * read at the start, so anything done to the series meanwhile was undone by the
+ * next page: another chapter flagged for replacing, or deleted (2026-12-24).
+ * False when this chapter has itself been deleted or listed under another id
+ * since; what was fetched of it goes, and the caller stops.
+ */
+function saveFetched(folder: string, chapter: ArchiveChapter): boolean {
+  const fresh = readManifest(folder);
+  const at = fresh?.chapters.findIndex((c) => c.chapterId === chapter.chapterId) ?? -1;
+  const now = fresh?.chapters[at];
+  if (!fresh || !now || now.removed) {
+    if (now?.removed) clearFolder(join(archiveRoot(), folder, chapter.folder));
+    return false;
+  }
+  const merged: ArchiveChapter = { ...chapter, uploadedAt: chapter.uploadedAt ?? now.uploadedAt };
+  // Flagged or unflagged by hand while it was being fetched.
+  if (now.replace) merged.replace = now.replace;
+  else delete merged.replace;
+  const sameAs = [...new Set([...(chapter.sameAs ?? []), ...(now.sameAs ?? [])])];
+  if (sameAs.length > 0) merged.sameAs = sameAs;
+  fresh.chapters[at] = merged;
+  writeManifest(folder, fresh);
+  return true;
+}
+
 /** One chapter: its page list, then its images, one at a time. */
 async function fetchChapter(baseUrl: string, item: QueueItem, tools: ArchiveTools): Promise<void> {
   const folder = folderOf(item.seriesId);
@@ -1238,7 +1334,7 @@ async function fetchChapter(baseUrl: string, item: QueueItem, tools: ArchiveTool
 
   const manifest = readManifest(folder);
   const chapter = manifest?.chapters.find((c) => c.chapterId === item.chapterId);
-  if (!manifest || !chapter) return;
+  if (!manifest || !chapter || chapter.removed) return;
 
   /*
    * From another source: that source's pages only. What the series' own source
@@ -1311,7 +1407,7 @@ async function fetchChapter(baseUrl: string, item: QueueItem, tools: ArchiveTool
     chapter.at = Date.now();
     // Written per page, so an interrupted chapter resumes at the page it
     // reached rather than starting the chapter again.
-    writeManifest(folder, manifest);
+    if (!saveFetched(folder, chapter)) return;
   }
 
   chapter.done = chapter.pages.length >= paths.length;
@@ -1329,13 +1425,13 @@ async function fetchChapter(baseUrl: string, item: QueueItem, tools: ArchiveTool
       chapter.done = false;
       chapter.refused = why;
       chapter.error = why;
-      writeManifest(folder, manifest);
+      if (!saveFetched(folder, chapter)) return;
       throw new RefusedChapter(why);
     }
     delete chapter.refused;
     delete chapter.refetch;
   }
-  writeManifest(folder, manifest);
+  if (!saveFetched(folder, chapter)) return;
   // A chapter that came out the same as another is fetched again: see `mendDuplicates`.
   if (chapter.done) mendDuplicates(item.seriesId);
 }
@@ -1497,7 +1593,7 @@ export function refetchKeptChapter(seriesId: string, chapterId: string, mangaId?
   if (!entry) return false;
   const manifest = readManifest(entry.folder);
   const chapter = manifest?.chapters.find((c) => c.chapterId === chapterId || c.sameAs?.includes(chapterId));
-  if (!manifest || !chapter) return false;
+  if (!manifest || !chapter || chapter.removed) return false;
   // Over its own files as the new ones come, never deleted first: see `refetch`.
   chapter.refetch = true;
   chapter.done = false;
@@ -1517,6 +1613,84 @@ export function refetchKeptChapter(seriesId: string, chapterId: string, mangaId?
 }
 
 /* ------------------------------------------------------------------ *
+ * Deleting a kept chapter by hand (2026-12-24)
+ * ------------------------------------------------------------------ */
+
+/** A chapter's folder off the disk, waiting out OneDrive or a virus scanner. False when Windows still refused. */
+function clearFolder(dir: string): boolean {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Delete one chapter from the collection, by number: asked for as a way out of
+ * a wrong chapter already downloaded, which switching sources did not give,
+ * since what is done is kept by number whatever source the series follows.
+ *
+ * Recorded first (`ArchiveChapter.removed`) and the files after, so a delete
+ * Windows refuses partway leaves strays rather than a chapter that claims pages
+ * it does not have. `ids` is every id it answered to, for the reading cache.
+ * Null when there is no such chapter here.
+ */
+export function deleteKeptChapter(seriesId: string, number: number, mangaId?: string | null): { ids: string[]; cleared: boolean } | null {
+  const index = readIndex();
+  const entry = entryFor(index, seriesId, mangaId);
+  const manifest = entry ? readManifest(entry.folder) : null;
+  const chapter = manifest?.chapters.find((c) => c.number === number);
+  if (!entry || !manifest || !chapter) return null;
+  const ids = [...new Set([chapter.chapterId, ...(chapter.from && !chapter.from.peer ? [chapter.from.chapterId] : []), ...(chapter.sameAs ?? [])])];
+
+  chapter.removed = { at: Date.now() };
+  chapter.pages = [];
+  chapter.expected = null;
+  chapter.done = false;
+  chapter.error = null;
+  chapter.at = Date.now();
+  if (chapter.from) chapter.sameAs = chapter.sameAs?.filter((id) => id !== chapter.from!.chapterId);
+  delete chapter.from;
+  delete chapter.refetch;
+  delete chapter.refused;
+  delete chapter.reviewed;
+  delete chapter.twiceAt;
+  delete chapter.replace;
+  delete chapter.replaced;
+  writeManifest(entry.folder, manifest);
+  index.queue = index.queue.filter((q) => !(q.seriesId === entry.seriesId && q.chapterId === chapter.chapterId));
+  writeIndex(index);
+
+  // Named by the chapter's number when it was kept (`chapterFolder`), and nothing else is in it.
+  const cleared = chapter.folder === chapterFolder(number) && clearFolder(join(archiveRoot(), entry.folder, chapter.folder));
+  return { ids, cleared };
+}
+
+/** Keep a deleted chapter after all, from the series' own source: to the front of the queue. */
+export function keepDeletedChapter(seriesId: string, number: number, mangaId?: string | null): boolean {
+  const index = readIndex();
+  const entry = entryFor(index, seriesId, mangaId);
+  const manifest = entry ? readManifest(entry.folder) : null;
+  const chapter = manifest?.chapters.find((c) => c.number === number);
+  if (!entry || !manifest || !chapter?.removed) return false;
+  delete chapter.removed;
+  writeManifest(entry.folder, manifest);
+  index.queue = [
+    { seriesId: entry.seriesId, chapterId: chapter.chapterId, number, name: chapter.name, tries: 0, error: null },
+    ...index.queue.filter((q) => !(q.seriesId === entry.seriesId && q.chapterId === chapter.chapterId)),
+  ];
+  writeIndex(index);
+  return true;
+}
+
+/** Whether anything of a kept series was deleted by hand, and so may be waiting for another source. */
+export function hasDeletedChapters(seriesId: string, mangaId?: string | null): boolean {
+  const folder = folderOf(seriesId, mangaId);
+  return (folder ? readManifest(folder) : null)?.chapters.some((c) => c.removed) ?? false;
+}
+
+/* ------------------------------------------------------------------ *
  * Replacing a kept chapter by hand (2026-11-26)
  * ------------------------------------------------------------------ */
 
@@ -1527,13 +1701,21 @@ export function keptChapterInfo(
   seriesId: string,
   number: number,
   mangaId?: string | null
-): { pages: number; done: boolean; replace: { at: number; note: string | null; tried: number | null } | null; replaced: ArchiveChapter['replaced'] | null } | null {
+): {
+  pages: number;
+  done: boolean;
+  /** Deleted by hand; a copy from another source can still be kept in its place. */
+  deleted: boolean;
+  replace: { at: number; note: string | null; tried: number | null } | null;
+  replaced: ArchiveChapter['replaced'] | null;
+} | null {
   const folder = folderOf(seriesId, mangaId);
   const chapter = folder ? readManifest(folder)?.chapters.find((c) => c.number === number) : undefined;
   if (!chapter) return null;
   return {
     pages: chapter.pages.length,
     done: chapter.done,
+    deleted: chapter.removed !== undefined,
     replace: chapter.replace ? { at: chapter.replace.at, note: chapter.replace.note ?? null, tried: chapter.replace.tried ?? null } : null,
     replaced: chapter.replaced ?? null,
   };
@@ -1551,7 +1733,8 @@ export function flagReplacement(seriesId: string, number: number, mangaId?: stri
   if (!entry) return false;
   const manifest = readManifest(entry.folder);
   const chapter = manifest?.chapters.find((c) => c.number === number);
-  if (!manifest || !chapter) return false;
+  // One deleted has no copy to better: only a copy picked by hand goes in its place.
+  if (!manifest || !chapter || (chapter.removed && !from)) return false;
   chapter.replace = { at: Date.now(), ...(from ? { from } : {}), note: null };
   writeManifest(entry.folder, manifest);
   const rest = index.queue.filter((q) => !(q.seriesId === entry.seriesId && q.chapterId === chapter.chapterId && q.replace));
@@ -1739,6 +1922,7 @@ async function replaceChapter(baseUrl: string, item: QueueItem, tools: ArchiveTo
     delete now.refetch;
     delete now.refused;
     delete now.replace;
+    delete now.removed;
     now.replaced = { at: Date.now(), was, by: candidate.label };
     writeManifest(folder, fresh);
     // The queue still names the old id for anything else waiting on it.
@@ -1770,35 +1954,48 @@ async function replaceChapter(baseUrl: string, item: QueueItem, tools: ArchiveTo
  */
 export async function sweepArchive(
   tools: ArchiveTools & { chapters: (mangaId: string) => Promise<ChapterToArchive[]> }
-): Promise<{ checked: number; queued: number }> {
+): Promise<{ checked: number; queued: number; gone: number }> {
   const index = readIndex();
-  if (index.series.length === 0) return { checked: 0, queued: 0 };
+  if (index.series.length === 0) return { checked: 0, queued: 0, gone: 0 };
 
   const url = await tools.connect();
-  if (!url) return { checked: 0, queued: 0 };
+  if (!url) return { checked: 0, queued: 0, gone: 0 };
   requeueReplacements();
 
   let checked = 0;
   let queued = 0;
+  let gone = 0;
+  const library = read().series;
 
   for (const entry of index.series) {
     const manifest = readManifest(entry.folder);
     if (!manifest?.source) continue;
+    /*
+     * Asked of the source the series is linked to now, not the one it was kept
+     * from (2026-12-13). Ultimate Shut-in was kept from MangaFire, switched to
+     * MangaFox when MangaFire stopped answering, and its manifest went on asking
+     * MangaFire, whose stored list ended at 107: read from the Local collection,
+     * it showed 107 chapters while everything else said 109. Chapters are kept
+     * by number, so what is already done stays as it is.
+     */
+    const linked = library.find((s) => s.id === entry.seriesId)?.source;
+    const source = linked?.adapter === manifest.source.adapter ? linked : manifest.source;
     try {
-      const chapters = await tools.chapters(manifest.source.mangaId);
+      const chapters = await tools.chapters(source.mangaId);
       checked += 1;
       const added = startArchive(
-        { id: entry.seriesId, title: manifest.title, source: manifest.source },
+        { id: entry.seriesId, title: manifest.title, source },
         chapters
       );
       queued += added.queued;
+      gone += added.gone;
     } catch {
       // A source that will not answer is the ordinary case for one sweep. The
       // chapter is not marked failed for it — nothing was attempted.
     }
   }
 
-  return { checked, queued };
+  return { checked, queued, gone };
 }
 
 /* ------------------------------------------------------------------ *

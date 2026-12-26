@@ -557,3 +557,110 @@
 .notify-foot {
   margin-top: 6px;
 }
+
+/* Linked servers (`LinkedServers.tsx`): the steps on Manga → More → Sharing,
+   the two reach checks and the share switches on each link. */
+.link-steps {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.link-step {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px 0;
+}
+
+.link-step + .link-step {
+  border-top: 1px solid var(--border);
+}
+
+.link-step h4 {
+  margin: 2px 0 4px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.link-step-mark,
+.link-check-mark {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  flex: none;
+}
+
+.link-step.done .link-step-mark,
+.link-check.ok .link-check-mark {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-text);
+}
+
+.link-check.bad .link-check-mark {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.link-way {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.link-way > .meta:first-child {
+  margin-top: 0;
+}
+
+.link-reach {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0 4px;
+}
+
+.link-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.link-shares {
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.link-shares-head {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  padding: 12px 0 2px;
+}
+
+.link-share {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+}
+
+.link-share + .link-share {
+  border-top: 1px solid var(--border);
+}
+
+.link-share.off > .grow > div:first-child {
+  color: var(--muted);
+}
+
+.link-list-head {
+  margin: 18px 2px 8px;
+}

@@ -15,6 +15,9 @@ share the host's Suwayomi and its Local collection.
 | `web/view.tsx` | The screen: Browse, Library, History, Downloads, More. |
 | `web/Reader.tsx` | The reader. `chapter-nav.ts` decides what "next" is. |
 | `web/offline-store.ts`, `reading-log.ts` | Downloads to the device, and the reading log written there first. |
+| `web/Home.tsx`, `home-rows.ts` | Home, first in the Library's row of shelves: several of them stacked on one screen, and what is on each. |
+| `web/rules.ts`, `RuleEditor.tsx` | The Library's filters, and shelves that fill themselves from them. `server/shelves.ts` asks the same rules. |
+| `web/Shelves.tsx`, `DisplayCase.tsx` | More → Shelves: making them, changing their filters, and arranging a display case. |
 | `web/manga-api.ts` | Its client. `web/manga.css` has its styles. |
 
 `npm run manga-check -w @everything/server` proves the rules. [CLAUDE.md](CLAUDE.md) in this folder,

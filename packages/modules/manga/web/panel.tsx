@@ -16,7 +16,8 @@ import { useAsync } from '@app/useAsync';
 import { goTo } from '@app/nav';
 import { Cover } from './Cover';
 import { ageOf, manga } from './manga-api';
-import { sorted, storedFavFirst, storedNewFirst, storedSort, storedThen } from './shelf';
+import { inCaseOrder, isAway, shelfShows } from './rules';
+import { openLibraryOn, sorted, storedFavFirst, storedNewFirst, storedReverse, storedSort, storedThen } from './shelf';
 import { Tile } from './Tile';
 import './manga.css';
 
@@ -33,7 +34,8 @@ export default function MangaPanel({ panelId }: { panelId?: string }) {
 }
 
 /**
- * Your library, in the order the Library tab is using — or only the starred.
+ * Your library, in the order the Library tab is using — or only the starred, or
+ * one shelf, holding what that shelf shows when it is opened on the Library.
  *
  * **The order follows that tab by default, and that is a `localStorage` read
  * on purpose.** The Library's sort is per device, deliberately, so a card that
@@ -71,10 +73,20 @@ function ShelfPanel() {
    * series is on. A shelf put away for being out of the way should not be the
    * first thing on the Dashboard.
    */
-  const away = new Set((data.libraries ?? []).filter((l) => l.hidden).map((l) => l.id));
-  const shown = data.series.filter((s) => !s.libraries?.some((id) => away.has(id)));
-  const picked = show === 'favourites' ? shown.filter((s) => s.favourite) : shown;
-  const list = sorted(picked, order, newFirst, favFirst, storedThen()).slice(0, SHELF_TILES);
+  const now = Date.now();
+  const shown = data.series.filter((s) => !isAway(s, data.libraries ?? [], now));
+  // Chosen by name, so a hidden shelf shows here as it does when it is picked on the Library.
+  const shelf = (data.libraries ?? []).find((l) => show === `shelf:${l.id}`) ?? null;
+  const picked = shelf
+    ? data.series.filter((s) => shelfShows(s, shelf, data.libraries ?? [], now))
+    : show === 'favourites'
+      ? shown.filter((s) => s.favourite)
+      : shown;
+  const openAll = () => {
+    openLibraryOn(shelf?.id ?? null, show === 'favourites' ? 'starred' : 'all');
+    goTo('manga', { focus: 'library' });
+  };
+  const list = (shelf?.order ? inCaseOrder(picked, shelf.order) : sorted(picked, order, newFirst, favFirst, storedThen(), pinned === 'follow' && storedReverse(), now)).slice(0, SHELF_TILES);
 
   if (data.series.length === 0) {
     return (
@@ -92,7 +104,18 @@ function ShelfPanel() {
    * nothing" are different situations with different fixes — and the first is
    * the one the favourites mode will meet on the day it is switched on.
    */
-  if (list.length === 0 && show === 'all') {
+  if (list.length === 0 && shelf) {
+    return (
+      <div className="empty">
+        Nothing is on {shelf.name} right now.{' '}
+        <button className="btn subtle" onClick={() => goTo('manga', { focus: 'shelf' })}>
+          Change this shelf
+        </button>
+      </div>
+    );
+  }
+
+  if (list.length === 0 && show !== 'favourites') {
     return (
       <div className="empty">
         Everything you follow is on a hidden shelf.{' '}
@@ -126,6 +149,11 @@ function ShelfPanel() {
      * one, with no CSS of its own.
      */
     <div className="manga-shelf-panel">
+      {shelf && (
+        <p className="meta manga-shelf-of">
+          {shelf.name} · {picked.length} series
+        </p>
+      )}
       <div className="manga-lib-grid">
         {list.map((series) => (
           <Tile key={series.id} series={series} onOpen={() => goTo('manga', { search: series.title })} />
@@ -133,7 +161,7 @@ function ShelfPanel() {
       </div>
       <div className="row" style={{ marginTop: 8, gap: '.35rem' }}>
         {picked.length > list.length && (
-          <button className="btn subtle" onClick={() => goTo('manga')}>
+          <button className="btn subtle" onClick={openAll}>
             and {picked.length - list.length} more
           </button>
         )}

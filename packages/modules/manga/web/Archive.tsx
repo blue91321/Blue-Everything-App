@@ -19,6 +19,7 @@
 import { thePc } from '@app/device';
 import { useState } from 'react';
 import { useAsync } from '@app/useAsync';
+import { api } from '@app/api';
 import { manga, type ArchiveProgress, type CollectionRules } from './manga-api';
 import { QualityChoice } from './QualityChoice';
 
@@ -75,6 +76,11 @@ function Row({ series, onChanged, onHost }: { series: ArchiveProgress; onChanged
         {series.failed > 0 && (
           <span className="meta warn">
             {series.failed} chapter{series.failed === 1 ? '' : 's'} could not be fetched
+          </span>
+        )}
+        {(series.deleted ?? []).length > 0 && (
+          <span className="meta">
+            Chapter{series.deleted!.length === 1 ? '' : 's'} {series.deleted!.join(', ')} deleted by hand, so not fetched again from this source
           </span>
         )}
         {(series.asWhole ?? []).map((w) => (
@@ -200,11 +206,16 @@ export function Archive() {
 
 /**
  * What adds to the Local collection by itself, and who sees your ratings.
- * Sharing is off unless chosen, as asked: the other two ways are listed and
- * marked as coming, so where they will be is not a surprise later.
+ * Sharing is off unless chosen, as asked. Linked servers are each their own
+ * switch, the very one on More → Sharing (`share.ratings` on the link), so the
+ * two places cannot disagree (2026-11-29; it was a disabled row saying
+ * "coming"). Exporting to MyAnimeList or AniList is still marked as coming.
  */
 export function CollectionRulesCard() {
   const rules = useAsync(() => manga.collectionRules.get());
+  // A friend's copy has no links (403), and an older server no route: both simply list none.
+  const peers = useAsync(() => api.peers.list().catch(() => null), [], ['all']);
+  const links = peers.data?.links ?? [];
   const [problem, setProblem] = useState('');
   const set = async (patch: Partial<CollectionRules>) => {
     setProblem('');
@@ -278,10 +289,36 @@ export function CollectionRulesCard() {
             />
             <span>With friends who share this Blue Everything, who see them on a series' page</span>
           </label>
-          <label className="row meta" style={{ gap: 8 }}>
-            <input type="checkbox" disabled checked={false} readOnly />
-            <span>With other people's servers: coming, with linking servers</span>
-          </label>
+          {!peers.data ? null : links.length === 0 ? (
+            <p className="meta">With a friend's own server: link it on More → Sharing, then choose there or here whether it sees your ratings.</p>
+          ) : (
+            links.map((l) => (
+              <label key={l.id} className="row" style={{ gap: 8 }}>
+                <input
+                  type="checkbox"
+                  checked={l.share.ratings}
+                  onChange={(e) =>
+                    void api.peers.share(l.id, { ratings: e.target.checked }).then(
+                      () => peers.reload(),
+                      (error: unknown) => setProblem(error instanceof Error ? error.message : 'that could not be saved')
+                    )
+                  }
+                />
+                <span>With {l.name}'s server (linked), who see them on a series' page there</span>
+              </label>
+            ))
+          )}
+          {/* Only once somebody is told your ratings: until then it decides nothing. */}
+          {r.shareHiddenRatings !== undefined && (r.shareRatingsWithCopies || links.some((l) => l.share.ratings)) && (
+            <label className="row" style={{ gap: 8 }}>
+              <input
+                type="checkbox"
+                checked={r.shareHiddenRatings}
+                onChange={(e) => void set({ shareHiddenRatings: e.target.checked })}
+              />
+              <span>Include series on hidden shelves, with everyone chosen above</span>
+            </label>
+          )}
           <label className="row meta" style={{ gap: 8 }}>
             <input type="checkbox" disabled checked={false} readOnly />
             <span>Export to MyAnimeList or AniList: coming</span>

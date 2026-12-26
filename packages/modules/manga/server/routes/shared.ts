@@ -20,7 +20,11 @@ import {
   type ArchiveTools,
   type ChapterToArchive,
   type Replacement,
+  hasDeletedChapters,
+  isArchived,
 } from '../archive.js';
+import { setShared } from '../shared-ratings.js';
+import { ratedToShare } from '../shelves.js';
 import { titleKey } from '../titles.js';
 import { peerCopyTools, peerPages, SUWAYOMI_ID } from '../peer-reading.js';
 import { nameKeys, namesFor } from '../names.js';
@@ -215,6 +219,31 @@ export async function chapterElsewhere(
  * change shows the new one within the month.
  */
 export const COVER_CACHE = 'private, max-age=2592000';
+
+/**
+ * This copy's ratings, handed to the host's shared set, or taken out of it
+ * when sharing is off. The whole set each time, so nothing can drift.
+ */
+export async function publishRatings(): Promise<void> {
+  const store = read();
+  const ratings: Record<string, { rating: number; title: string }> = {};
+  if (store.shareRatingsWithCopies) {
+    for (const s of ratedToShare(store)) {
+      if (s.source) ratings[s.source.mangaId] = { rating: s.rating, title: s.title };
+    }
+  }
+  if (isGuest) await askHost('/api/manga/host/ratings', { ratings });
+  else setShared('you', ratings);
+}
+
+/**
+ * The same, only while they are shared: after anything that can change which
+ * ones may be (a rating, a shelf, a star, since a hidden shelf's rules can ask
+ * for one), and at every sweep, for a hidden shelf that fills itself by time.
+ */
+export async function republishRatings(): Promise<void> {
+  if (read().shareRatingsWithCopies) await publishRatings();
+}
 
 /**
  * The Local collection's rules: every favourite, and anything rated at or
@@ -523,6 +552,32 @@ export async function replacementsFor(
     }
   }
   return out;
+}
+
+/**
+ * After a kept chapter is deleted, or the series linked to another source: a
+ * deleted chapter is fetched from the source followed now, when that is not the
+ * one it came from (`ArchiveChapter.removed`), and leaves the list when that
+ * source has no chapter of its number. The sweep would do it within half
+ * an hour; this is so it is not waited for. In the background, and a source that
+ * will not answer is left to the sweep.
+ */
+export function refillDeleted(seriesId: string): void {
+  if (isGuest) return;
+  const row = read().series.find((s) => s.id === seriesId);
+  if (!row?.source || !hasDeletedChapters(seriesId, row.source.mangaId)) return;
+  const { title, source } = row;
+  void (async () => {
+    const chapters = await archiveTools().chapters(source.mangaId);
+    // Switched again, or no longer followed, while the list was being read.
+    if (read().series.find((s) => s.id === seriesId)?.source?.mangaId !== source.mangaId) return;
+    if (!isArchived(seriesId, source.mangaId)) return;
+    const added = startArchive({ id: seriesId, title, source }, chapters);
+    // Fetched from here, or out of the list since this source has no such chapter.
+    if (added.queued === 0 && added.gone === 0) return;
+    if (added.queued > 0) workArchive();
+    changes.emitChange('all');
+  })().catch((error) => log?.info({ err: error, series: title }, 'manga: a deleted chapter waits for the next sweep'));
 }
 
 /** Nudge the worker, never awaited: a caller should not wait on a download. */

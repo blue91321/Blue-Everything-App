@@ -4,7 +4,7 @@ import { Editable } from '@app/ui-text';
 import { api } from '@app/api';
 import { voiceApi, serverSupportsVoice, type VoiceSettings, type VoiceStatus as VoiceStatusType, type VoiceTest } from './voice-api';
 import { useAsync } from '@app/useAsync';
-import { RestartBanner } from '@app/views/settings/InstalledPackages';
+import { RestartBanner } from '@app/views/settings/Restart';
 import { Toggle } from '@app/controls';
 import { VoicePhrases } from './VoiceCommands';
 import { VoiceLook } from './VoiceLook';
@@ -1060,8 +1060,9 @@ function StartAgent({ onStarted }: { onStarted: () => void }) {
           ? 'scripts/start.ps1 is missing — double-click Blue Everything.cmd instead.'
           : (
             <>
-              It runs on a PC: start it there. A PC without Blue Everything on it can have it too:{' '}
-              <DesktopDownload label="Get the desktop app" />
+              It runs on a PC: start it there.{' '}
+              {/* Voice is Windows-only, so only a Windows PC is offered the download. */}
+              <DesktopDownload only="windows" label="Get the desktop app" lead="A PC without Blue Everything on it can have it too: " />
             </>
           )}
       </div>

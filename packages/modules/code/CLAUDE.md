@@ -191,3 +191,6 @@ showing "not saved yet" and in the text, then changed back to "Saved" (the same
 text exactly); a word typed into a number box refused; a line number opening the
 text at that line. **Not verified**: the iPhone.
 
+**`quiet` in `block-edit.ts` was exponential** on a long run of quotes and
+backslashes (code scanning, #80 and #81; rewritten 2026-12-22). Two branches of
+a repeated group must not both be able to match the same character.

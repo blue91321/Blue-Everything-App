@@ -19,30 +19,44 @@
  * **Four sections, not one long page** (2026-11-28, asked for as "separate
  * the stuff in the more tab to make it easier to navigate"): Follow (finding
  * a series, and the ones that need a look), Notifications (new chapters and
- * what they do), Reading (privately, the log, fetching ahead, shelves, the
- * Dashboard card) and Sources (setup, switching when one fails, the chapter
+ * what they do), Reading (privately, the log, fetching ahead) and Sources (setup, switching when one fails, the chapter
  * catalogue, the Cloudflare helper, the test series). It had grown to eleven
  * cards, with shelves and the Dashboard card inside "New chapters". The
  * section is remembered per device; setup that needs doing opens Sources, and
- * the Dashboard card's button opens Reading.
+ * the Dashboard card's button opens Shelves.
+ *
+ * **Sharing, a fifth** (2026-11-29): linking with a friend's own server, as
+ * numbered steps, since everything a link shares today is manga's. The card
+ * is core's (`@app/LinkedServers`) and Settings → People shows the same one
+ * compact, so the two cannot disagree.
+ *
+ * **Shelves, a sixth** (2026-12-22): making them, their filters with the covers
+ * they find, and which one the Dashboard card shows (`Shelves.tsx`).
  */
 import { thePc } from '@app/device';
 import { Editable } from '@app/ui-text';
 import { NotifyKinds } from '@app/NotifyKinds';
-import { useEffect, useRef, useState } from 'react';
+import { LinkedServers } from '@app/LinkedServers';
+import { Toggle } from '@app/controls';
+import { useAsync } from '@app/useAsync';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Cover } from './Cover';
 import { isIncognito, setIncognito } from './incognito';
 import { logCsv, logSize, syncLog, unsentCount } from './reading-log';
 import { SourceCard } from './SourceCard';
 import { Catalogue } from './Catalogue';
+import { isAway, onShelf, shelfMark, type ShelfDef } from './rules';
+import { Shelves } from './Shelves';
 import { manga, type Candidate, type FlareState, type Library, type SeriesSummary, type TestSourceState } from './manga-api';
 
-type Section = 'follow' | 'notifications' | 'reading' | 'sources';
+type Section = 'follow' | 'shelves' | 'notifications' | 'reading' | 'sources' | 'sharing';
 const SECTIONS: Array<{ id: Section; label: string }> = [
   { id: 'follow', label: 'Follow' },
+  { id: 'shelves', label: 'Shelves' },
   { id: 'notifications', label: 'Notifications' },
   { id: 'reading', label: 'Reading' },
   { id: 'sources', label: 'Sources' },
+  { id: 'sharing', label: 'Sharing' },
 ];
 const SECTION_KEY = 'manga.more.section';
 /** Manga's kinds of notification (`server/nudge-kinds.ts`), shown under Notifications. */
@@ -286,126 +300,6 @@ function ReadingLog() {
   );
 }
 
-/**
- * Making, renaming and removing shelves.
- *
- * **Removing one keeps every series on it**, which the button says in full
- * rather than relying on the word "remove" — a file manager's "delete folder"
- * takes the contents, and nothing here does. The only thing deleted is a name
- * and a set of memberships.
- */
-function Shelves({
-  libraries,
-  onChanged,
-}: {
-  libraries: Array<{ id: string; name: string; count: number; hidden?: boolean }>;
-  onChanged: () => void;
-}) {
-  const [adding, setAdding] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState('');
-
-  const run = async (what: () => Promise<unknown>) => {
-    setBusy(true);
-    setProblem('');
-    try {
-      await what();
-      onChanged();
-    } catch (error) {
-      setProblem(error instanceof Error ? error.message : 'that did not work');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="card">
-      <div className="title">Shelves</div>
-      <div className="meta" style={{ marginTop: 4 }}>
-        Group your library however you like. A series can be on as many shelves as you want — so the counts
-        below overlap and will not add up to your total. <strong>Hide</strong> keeps a shelf's series out of
-        the Everything view; they are still there when you pick that shelf.
-      </div>
-
-      {libraries.map((l) => (
-        <div className="row" key={l.id} style={{ alignItems: 'center', gap: '.4rem', marginTop: 8 }}>
-          <span className="grow">
-            {l.name} <span className="meta">— {l.count === 1 ? '1 series' : `${l.count} series`}</span>
-          </span>
-          <button
-            className="btn subtle"
-            disabled={busy}
-            onClick={() => {
-              const name = prompt('Rename this shelf', l.name);
-              if (name && name.trim() && name.trim() !== l.name)
-                void run(() => manga.libraries.update(l.id, { name: name.trim() }));
-            }}
-          >
-            rename
-          </button>
-          {/*
-            Hiding is a property of the shelf, not of each series on it — put
-            something on the hidden shelf and it is out of the way; take it off
-            and it is back. One switch rather than a flag per series.
-          */}
-          <button
-            className={l.hidden ? 'btn' : 'btn subtle'}
-            disabled={busy}
-            aria-pressed={l.hidden === true}
-            title={
-              l.hidden
-                ? 'Hidden from Everything — only shown when you pick this shelf'
-                : 'Keep what is on this shelf out of the Everything view'
-            }
-            onClick={() => void run(() => manga.libraries.update(l.id, { hidden: !l.hidden }))}
-          >
-            {l.hidden ? '◌ hidden' : 'hide'}
-          </button>
-          <button
-            className="btn subtle"
-            disabled={busy}
-            title="The series stay in your library; only the shelf goes"
-            onClick={() => {
-              if (confirm(`Remove the shelf “${l.name}”? The ${l.count} series on it stay in your library.`)) {
-                void run(() => manga.libraries.remove(l.id));
-              }
-            }}
-          >
-            remove
-          </button>
-        </div>
-      ))}
-
-      <form
-        className="row"
-        style={{ marginTop: 10, gap: '.4rem' }}
-        onSubmit={(e) => {
-          e.preventDefault();
-          const name = adding.trim();
-          if (!name) return;
-          void run(async () => {
-            await manga.libraries.create(name);
-            setAdding('');
-          });
-        }}
-      >
-        <input
-          className="grow"
-          value={adding}
-          placeholder="New shelf"
-          aria-label="Name a new shelf"
-          onChange={(e) => setAdding(e.target.value)}
-        />
-        <button className="btn" type="submit" disabled={busy || !adding.trim()}>
-          Add
-        </button>
-      </form>
-
-      {problem && <div className="meta warn" style={{ marginTop: 8 }}>{problem}</div>}
-    </div>
-  );
-}
-
 type ReleaseScope = { favourites: boolean; shelves: string[] };
 
 /**
@@ -421,7 +315,7 @@ function NotifyScope({
   onChanged,
 }: {
   scope: ReleaseScope | null;
-  libraries: Array<{ id: string; name: string; count: number; hidden?: boolean }>;
+  libraries: Array<ShelfDef & { count: number }>;
   series: SeriesSummary[];
   onChanged: () => void;
 }) {
@@ -454,10 +348,10 @@ function NotifyScope({
     if (next.favourites || next.shelves.length) void save(next);
   };
 
-  const hidden = new Set(libraries.filter((l) => l.hidden).map((l) => l.id));
-  const putAway = (s: SeriesSummary) => s.libraries?.some((id) => hidden.has(id)) === true;
+  const now = Date.now();
+  const putAway = (s: SeriesSummary) => isAway(s, libraries, now);
   const inScope = (s: SeriesSummary) =>
-    !some || (draft.favourites && s.favourite === true) || draft.shelves.some((id) => s.libraries?.includes(id) === true);
+    !some || (draft.favourites && s.favourite === true) || draft.shelves.some((id) => onShelf(s, id, libraries, now));
   const notifying = series.filter((s) => inScope(s) && !putAway(s)).length;
   const favourites = series.filter((s) => s.favourite === true).length;
   const nothing = some && !draft.favourites && draft.shelves.length === 0;
@@ -492,10 +386,11 @@ function NotifyScope({
                   change({ ...draft, shelves: e.target.checked ? [...draft.shelves, l.id] : draft.shelves.filter((id) => id !== l.id) })
                 }
               />{' '}
+              {shelfMark(l)}
               {l.name} ({l.count}){l.hidden ? ' · hidden, so it never notifies' : ''}
             </label>
           ))}
-          {libraries.length === 0 && <span className="meta">Shelves you make below can be picked here too.</span>}
+          {libraries.length === 0 && <span className="meta">Shelves you make under Shelves can be picked here too.</span>}
         </div>
       )}
       <span className={`meta${nothing ? ' urgent' : ''}`}>
@@ -519,8 +414,12 @@ export function More({
   onExtensions,
   onOpenUi,
   onCompare,
+  onBrowsePeer,
+  onOpen,
+  onOpenShelf,
   setupFocus = 0,
   shelfFocus = 0,
+  shelvesAsk = null,
   setupFirst = false,
 }: {
   data: Library | undefined;
@@ -532,10 +431,18 @@ export function More({
   onExtensions: () => void;
   onOpenUi: () => void;
   onCompare: (s: SeriesSummary) => void;
+  /** Open Browse on a linked server's Local collection. */
+  onBrowsePeer: (linkId: string) => void;
+  /** A cover pressed: its chapters, over this screen. */
+  onOpen: (s: SeriesSummary) => void;
+  /** Look at a shelf on the Library tab. */
+  onOpenShelf: (id: string) => void;
   /** Bumped by the screen's setup banner: open the setup card and scroll to it. */
   setupFocus?: number;
   /** Bumped when the Dashboard card's button asked for these settings. */
   shelfFocus?: number;
+  /** Set by the + after the Library's shelves, or with a display case to open for arranging. */
+  shelvesAsk?: { arrange: string | null } | null;
   /** Manga is not set up, or not starting: the card that fixes it goes first rather than under three others. */
   setupFirst?: boolean;
 }) {
@@ -566,6 +473,16 @@ export function More({
   useEffect(() => {
     if (setupFocus) setSection('sources');
   }, [setupFocus]);
+  useEffect(() => {
+    if (shelvesAsk) setSection('shelves');
+  }, [shelvesAsk]);
+  // Six sections run past a phone's width, so the one open is brought into the row.
+  const tabsRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const row = tabsRef.current;
+    const on = row?.querySelector<HTMLElement>('.tab.on');
+    if (row && on) row.scrollLeft = on.offsetLeft - row.offsetLeft - (row.clientWidth - on.offsetWidth) / 2;
+  }, [section]);
 
   /*
    * Bring the shelf settings into view when the Dashboard card asked for them,
@@ -579,7 +496,7 @@ export function More({
    */
   useEffect(() => {
     if (!shelfFocus) return;
-    setSection('reading');
+    setSection('shelves');
     const id = setTimeout(() => {
       const el = shelfRef.current;
       if (!el) return;
@@ -642,7 +559,7 @@ export function More({
 
   return (
     <div className="manga-more">
-      <div className="tabs" role="tablist" aria-label="More sections">
+      <div className="tabs" role="tablist" aria-label="More sections" ref={tabsRef}>
         {SECTIONS.map((s) => (
           <button key={s.id} role="tab" aria-selected={section === s.id} className={`tab${section === s.id ? ' on' : ''}`} onClick={() => pick(s.id)}>
             <Editable id={`tab:manga.more:${s.id}`} fallback={s.label} inButton />
@@ -845,13 +762,30 @@ export function More({
               </div>
             </div>
           )}
-          {/*
-            Shelves: made and named here, filled from each series' own menu.
-            Two places for one feature, and deliberately — naming a shelf is
-            something you do once and putting a series on one is something you do
-            while looking at that series, which is not this screen.
-          */}
-          {data?.libraries !== undefined && <Shelves libraries={data.libraries} onChanged={onChanged} />}
+        </>
+      )}
+
+      {/*
+        Shelves: made, filled by filters and changed here (`Shelves.tsx`).
+        Putting a series on one by hand is done while looking at that series,
+        which is not this screen.
+      */}
+      {section === 'shelves' && (
+        <div className="manga-shelves">
+          {data?.libraries !== undefined && (
+            <Shelves
+              libraries={data.libraries}
+              series={data.series}
+              dynamicShelves={data.dynamicShelves === true}
+              displayCases={data.displayCases === true}
+              arrange={shelvesAsk?.arrange}
+              onCard={data.shelfShow?.startsWith('shelf:') ? data.shelfShow.slice('shelf:'.length) : null}
+              onChanged={onChanged}
+              onOpen={onOpen}
+              onOpenShelf={onOpenShelf}
+              home={data.home}
+            />
+          )}
 
           {/*
             The Dashboard card. Here rather than on the Settings screen because
@@ -863,18 +797,24 @@ export function More({
           {data?.shelfShow !== undefined && (
             <div ref={shelfRef} className="card manga-shelf-settings">
               <h3>On the Dashboard</h3>
-              <div className="meta">The "My shelf" card. Add it to the Dashboard in Settings first.</div>
+              <div className="meta">
+                The "My shelf" card: everything you follow, your favorites, or one shelf. Add it to the Dashboard in Settings first.
+              </div>
 
-              <div className="row wrap" style={{ gap: '.35rem', marginTop: 6 }}>
-                {([
-                  { key: 'all', label: 'Everything' },
-                  { key: 'favourites', label: 'Favorites only' },
-                ] as const).map((option) => (
+              <div className="title manga-shelf-ask">Shows</div>
+              <div className="row wrap" role="group" aria-label="Shows" style={{ gap: '.35rem', marginTop: 4 }}>
+                {[
+                  { key: 'all' as const, label: 'Everything' },
+                  { key: 'favourites' as const, label: 'Favorites only' },
+                  ...(data.libraries ?? []).map((l) => ({ key: `shelf:${l.id}` as const, label: `${shelfMark(l)}${l.name}` })),
+                ].map((option) => (
                   <button
                     key={option.key}
                     type="button"
                     className={data.shelfShow === option.key ? 'btn primary' : 'btn subtle'}
-                    disabled={savingShelf}
+                    aria-pressed={data.shelfShow === option.key}
+                    // A server from before a shelf could be chosen would refuse it.
+                    disabled={savingShelf || (option.key.startsWith('shelf:') && !data.shelfPicks)}
                     onClick={async () => {
                       setSavingShelf(true);
                       try {
@@ -889,90 +829,102 @@ export function More({
                   </button>
                 ))}
               </div>
-
-              <div className="row wrap" style={{ gap: '.35rem', marginTop: 6 }}>
-                {([
-                  { key: 'follow', label: 'Same as the Library tab' },
-                  { key: 'read', label: 'Last read' },
-                  { key: 'catchup', label: 'Most to catch up on' },
-                  { key: 'updated', label: 'Last updated' },
-                  { key: 'title', label: 'Title' },
-                  { key: 'added', label: 'Recently added' },
-                ] as const).map((option) => (
-                  <button
-                    key={option.key}
-                    type="button"
-                    className={data.shelfSort === option.key ? 'btn primary' : 'btn subtle'}
-                    disabled={savingShelf}
-                    onClick={async () => {
-                      setSavingShelf(true);
-                      try {
-                        await manga.setShelf({ sort: option.key });
-                        onChanged();
-                      } finally {
-                        setSavingShelf(false);
-                      }
-                    }}
-                  >
-                    {option.label}
-                  </button>
-                ))}
-              </div>
-
-              {/*
-                Only while the order is pinned. In `follow` this box comes from
-                the Library tab along with the sort — the two are one control
-                there, and a second copy here that did nothing would be the lie
-                the disabled-slider case already argues against.
-              */}
-              {data.shelfSort !== 'follow' && (
-                <label className="meta" style={{ display: 'block', marginTop: 8 }}>
-                  <input
-                    type="checkbox"
-                    checked={data.shelfNewFirst !== false}
-                    disabled={savingShelf}
-                    onChange={async (e) => {
-                      setSavingShelf(true);
-                      try {
-                        await manga.setShelf({ newFirst: e.target.checked });
-                        onChanged();
-                      } finally {
-                        setSavingShelf(false);
-                      }
-                    }}
-                  />{' '}
-                  New chapters on top
-                </label>
-              )}
-              {data.shelfSort !== 'follow' && (
-                <label className="meta" style={{ display: 'block', marginTop: 4 }}>
-                  <input
-                    type="checkbox"
-                    checked={data.shelfFavFirst === true}
-                    disabled={savingShelf}
-                    onChange={async (e) => {
-                      setSavingShelf(true);
-                      try {
-                        await manga.setShelf({ favFirst: e.target.checked });
-                        onChanged();
-                      } finally {
-                        setSavingShelf(false);
-                      }
-                    }}
-                  />{' '}
-                  Favorites on top
-                </label>
+              {!data.shelfPicks && (data.libraries ?? []).length > 0 && (
+                <div className="meta">Choosing a shelf needs the app restarted on the PC first: it is still running the version before that.</div>
               )}
 
-              <div className="meta" style={{ marginTop: 6 }}>
-                {data.shelfSort === 'follow'
-                  ? 'The card is ordered however this device has the Library tab sorted, including its "New chapters on top" and "Favorites on top" boxes — change any of them there and the card follows. Both are per device, so your PC and phone can differ.'
-                  : 'A fixed order for the card, kept on the server, so every device shows it the same way. The Library tab keeps its own sort and its own boxes.'}
-              </div>
+              {/* A display case on the card stands in its own order, so there is none to choose. */}
+              {(data.libraries ?? []).some((l) => l.order && data.shelfShow === `shelf:${l.id}`) ? (
+                <div className="meta" style={{ marginTop: 6 }}>
+                  A display case keeps its own order, so there is none to choose here.
+                </div>
+              ) : (
+                <>
+                  <div className="title manga-shelf-ask">In this order</div>
+                  <div className="row wrap" role="group" aria-label="In this order" style={{ gap: '.35rem', marginTop: 4 }}>
+                    {([
+                      { key: 'follow', label: 'Same as the Library tab' },
+                      { key: 'read', label: 'Last read' },
+                      { key: 'catchup', label: 'Most to catch up on' },
+                      { key: 'updated', label: 'Last updated' },
+                      { key: 'title', label: 'Title' },
+                      { key: 'added', label: 'Recently added' },
+                    ] as const).map((option) => (
+                      <button
+                        key={option.key}
+                        type="button"
+                        className={data.shelfSort === option.key ? 'btn primary' : 'btn subtle'}
+                        disabled={savingShelf}
+                        onClick={async () => {
+                          setSavingShelf(true);
+                          try {
+                            await manga.setShelf({ sort: option.key });
+                            onChanged();
+                          } finally {
+                            setSavingShelf(false);
+                          }
+                        }}
+                      >
+                        {option.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/*
+                    Only while the order is pinned. In `follow` this box comes from
+                    the Library tab along with the sort — the two are one control
+                    there, and a second copy here that did nothing would be the lie
+                    the disabled-slider case already argues against.
+                  */}
+                  {data.shelfSort !== 'follow' && (
+                    <label className="meta" style={{ display: 'block', marginTop: 8 }}>
+                      <input
+                        type="checkbox"
+                        checked={data.shelfNewFirst !== false}
+                        disabled={savingShelf}
+                        onChange={async (e) => {
+                          setSavingShelf(true);
+                          try {
+                            await manga.setShelf({ newFirst: e.target.checked });
+                            onChanged();
+                          } finally {
+                            setSavingShelf(false);
+                          }
+                        }}
+                      />{' '}
+                      New chapters on top
+                    </label>
+                  )}
+                  {data.shelfSort !== 'follow' && (
+                    <label className="meta" style={{ display: 'block', marginTop: 4 }}>
+                      <input
+                        type="checkbox"
+                        checked={data.shelfFavFirst === true}
+                        disabled={savingShelf}
+                        onChange={async (e) => {
+                          setSavingShelf(true);
+                          try {
+                            await manga.setShelf({ favFirst: e.target.checked });
+                            onChanged();
+                          } finally {
+                            setSavingShelf(false);
+                          }
+                        }}
+                      />{' '}
+                      Favorites on top
+                    </label>
+                  )}
+
+                  <div className="meta" style={{ marginTop: 6 }}>
+                    {data.shelfSort === 'follow'
+                      ? 'The card is ordered however this device has the Library tab sorted, including its "New chapters on top" and "Favorites on top" boxes — change any of them there and the card follows. Both are per device, so your PC and phone can differ.'
+                      : 'A fixed order for the card, kept on the server, so every device shows it the same way. The Library tab keeps its own sort and its own boxes.'}
+                  </div>
+                </>
+              )}
             </div>
           )}
-
-        </>
+        </div>
       )}
 
       {section === 'sources' && (
@@ -1002,6 +954,68 @@ export function More({
           <TestSeriesCard local={local} />
         </>
       )}
+
+      {/* Linked servers, as steps (`@app/LinkedServers`, the same card Settings → People shows). */}
+      {section === 'sharing' && (
+        <LinkedServers
+          manga
+          guided
+          onRead={onBrowsePeer}
+          hidden={{
+            collection: (
+              <HiddenSwitch which="shareHiddenCollection" label="Series on hidden shelves">
+                In your Local collection and the chapter catalogue, for every linked server. Off, both leave them out. What
+                they copied already stays with them, and a chapter count can take a few hours to go.
+              </HiddenSwitch>
+            ),
+            ratings: (
+              <HiddenSwitch which="shareHiddenRatings" label="Ratings from hidden shelves">
+                For everyone you share your ratings with, not only this server. Off, they never see what you rated a series on
+                a hidden shelf. A linked server can take up to an hour to notice a change.
+              </HiddenSwitch>
+            ),
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+/**
+ * Whether what is shared includes the series on hidden shelves: one switch for
+ * everyone it is shared with, so each linked server's card shows the same one.
+ * Shown only under a switch that is on, as asked: with nothing shared there is
+ * nothing for it to decide.
+ */
+function HiddenSwitch({ which, label, children }: { which: 'shareHiddenRatings' | 'shareHiddenCollection'; label: string; children: ReactNode }) {
+  const rules = useAsync(() => manga.collectionRules.get());
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState('');
+  const on = rules.data?.[which];
+  // Not loaded, or a server from before the switch: nothing to show.
+  if (on === undefined) return null;
+  const change = async (next: boolean) => {
+    setBusy(true);
+    setProblem('');
+    try {
+      await manga.collectionRules.set({ [which]: next });
+      rules.reload();
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : 'that could not be saved');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <div className={`link-share${on ? '' : ' off'}`}>
+        <div className="grow">
+          <div>{label}</div>
+          <div className="meta">{children}</div>
+        </div>
+        <Toggle on={on} disabled={busy} label={`Share: ${label}`} onChange={(next) => void change(next)} />
+      </div>
+      {problem && <p className="banner">{problem}</p>}
+    </>
   );
 }

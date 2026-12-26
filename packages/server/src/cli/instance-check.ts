@@ -270,7 +270,7 @@ check('nobody signed out can make one', nobody.statusCode === 401, `${nobody.sta
 
 // The Local collection's rules and rating sharing: off until chosen, and kept.
 const rules0 = (await app.inject({ method: 'GET', url: '/api/manga/collection-rules', headers: bearer(token) })).json() as Record<string, unknown>;
-check('rating sharing and auto-keep start off', rules0.shareRatingsWithCopies === false && rules0.autoKeepFavourites === false && rules0.autoKeepMinRating === null, JSON.stringify(rules0));
+check('rating sharing and auto-keep start off', rules0.shareRatingsWithCopies === false && rules0.shareHiddenRatings === false && rules0.shareHiddenCollection === false && rules0.autoKeepFavourites === false && rules0.autoKeepMinRating === null, JSON.stringify(rules0));
 const rules1 = await app.inject({ method: 'PUT', url: '/api/manga/collection-rules', headers: bearer(token), payload: { autoKeepMinRating: 8, autoKeepFavourites: true } });
 const after1 = rules1.json() as Record<string, unknown>;
 check('  ...and are kept when chosen', after1.autoKeepMinRating === 8 && after1.autoKeepFavourites === true, JSON.stringify(after1));

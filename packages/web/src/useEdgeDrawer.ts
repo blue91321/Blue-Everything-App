@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isZoomed } from './zoom';
 
 /** Must match --drawer-width in styles.css. */
 export const DRAWER_WIDTH = 260;
@@ -30,6 +31,9 @@ const clamp = (n: number, min: number, max: number) => Math.min(Math.max(n, min)
  * edge is someone scrolling the list, and stealing it would make the app feel
  * broken. Nothing is preventDefault'd until the gesture is known to be
  * horizontal.
+ *
+ * A second finger is a pinch, and on a page already zoomed in one finger is
+ * moving about it: neither is ever a swipe (`zoom.ts`).
  */
 export function useEdgeDrawer(enabled: boolean): EdgeDrawer {
   const [open, setOpen] = useState(false);
@@ -61,8 +65,18 @@ export function useEdgeDrawer(enabled: boolean): EdgeDrawer {
       return;
     }
 
+    /** Not a swipe after all: the menu goes back to how it was. */
+    function letGo() {
+      if (positionRef.current !== null) setDragX(null);
+      gesture.current = null;
+      positionRef.current = null;
+    }
+
     function onTouchStart(event: TouchEvent) {
-      if (event.touches.length !== 1) return;
+      if (event.touches.length !== 1 || isZoomed()) {
+        letGo();
+        return;
+      }
       const touch = event.touches[0];
 
       // Closed: only start from the edge. Open: anywhere, so it can be pushed back.

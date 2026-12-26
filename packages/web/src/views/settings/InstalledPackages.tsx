@@ -17,6 +17,7 @@ import { useRef, useState } from 'react';
 import { api, type ModuleInfo, type Session } from '../../api';
 import { useAsync } from '../../useAsync';
 import { Toggle } from '../../controls';
+import { RestartBanner } from './Restart';
 
 /** Bytes in the unit that fits, the same idea as the gauge editor's spans. */
 function formatBytes(bytes: number): string {
@@ -154,74 +155,6 @@ function PackageRow({
           The app restarts to apply it.
         </div>
       )}
-    </div>
-  );
-}
-
-/**
- * The way out of anything that needs a boot.
- *
- * Its own component with its own `useAsync`, so that a failure anywhere else on
- * this screen cannot stop it rendering — that is the whole point of the button.
- * It asks the server whether it *can* restart before offering to, because a
- * button that fails when pressed is worse than one that explains why it cannot;
- * the same call "Check for updates" makes one section up.
- */
-export function RestartBanner({ why }: { why: string }) {
-  const state = useAsync(() => api.restart.status(), [], []);
-  const [asked, setAsked] = useState(false);
-  const [problem, setProblem] = useState('');
-
-  const can = state.data?.available === true;
-
-  return (
-    <div className="banner">
-      <div className="row between" style={{ alignItems: 'center', gap: '.6rem' }}>
-        <div className="grow">
-          <strong>Restart to apply.</strong> {why}
-          {asked && !problem && (
-            <div className="meta" style={{ marginTop: 4 }}>
-              Restarting… this page will reconnect on its own in a few seconds.
-            </div>
-          )}
-          {problem && (
-            <div className="meta" style={{ marginTop: 4 }}>
-              {problem} You can always right-click the tray icon and choose Restart.
-            </div>
-          )}
-          {!can && state.data && (
-            <div className="meta" style={{ marginTop: 4 }}>
-              {state.data.local
-                ? 'scripts/restart.ps1 is missing — use the tray icon instead.'
-                : `Only ${serverPc()} can restart it.`}
-            </div>
-          )}
-        </div>
-
-        <button
-          className="btn primary"
-          style={{ flex: 'none' }}
-          disabled={!can || asked}
-          onClick={() => {
-            setProblem('');
-            setAsked(true);
-            /*
-             * Nothing is awaited and no error is expected from a success: the
-             * process answering this request is one of the things being
-             * stopped, so a dropped connection is the *normal* outcome and
-             * treating it as a failure would report every working restart as a
-             * broken one.
-             */
-            api.restart.now().catch((error: Error) => {
-              if (error.name === 'ServerUnreachable') return;
-              setAsked(false);
-              setProblem(error.message);
-            });
-          }}
-        >
-          {asked ? 'Restarting…' : 'Restart now'}
-        </button>
-      </div>
     </div>
   );
 }

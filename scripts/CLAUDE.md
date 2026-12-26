@@ -276,7 +276,11 @@ packagers listed only tracked files, so a zip built before a commit left new
 ones out: the desktop client without the agent's `closing.ts` stopped as it
 started with "Cannot find module". They take untracked, unignored files now,
 and `package-desktop.mjs` refuses to zip when a relative import in its code
-has no file beside it (comments aside).
+has no file beside it (comments aside). That was only met at release
+time: a trial of every release step in a fresh copy (2026-12-26) found the
+Windows one refusing over `word-vectors.ts`, which 0.6.6's tag would have
+stopped on. `--check` does the looking without the zip and is in `npm run
+checks`, for both downloads.
 
 **It knows what it is by what is missing**: no `packages/server`
 (`desktopOnly` in `tray.ts`), so the tray's Open, Restart and Stop go through
@@ -314,6 +318,77 @@ agent running from its attention and check-in requests; `desktop.ps1 -Stop`
 stopped it and left the host's agent alone. **Not verified**: the sign-in
 window by hand, and a PC that is not this one. It has no updater: a new
 version is downloaded again.
+
+### Blue Everything for Linux (2026-11-29)
+
+**Marked experimental** in the release notes, its START HERE and Settings →
+Devices (2026-12-26) until it has run on a real Linux machine. Its script is
+written with LF by the packager and by `.gitattributes`: releases are built on
+Windows, where git had checked it out with CRLF, which `sh` cannot run.
+
+`BlueEverything-Linux-<version>.tar.gz` (`package-desktop.mjs --linux`,
+`npm run linux-zip`, built by `release.yml` and listed in `SHA256SUMS.txt`):
+the agent for a Steam Frame, a Deck or any x64 or arm64 Linux. One archive for
+both, 1.2MB, because nothing in it is built for a platform: no Node, no tsx or
+esbuild (plain Node with `ts-resolve.mjs`), no koffi or sherpa-onnx, and no
+voice or blueprints. What is in it is the agent, `shared`, the integrations
+half and zod. See the agent's notes, Linux.
+
+**`blue-everything.sh`** (`scripts/blue-everything-linux.sh` in the repo; it
+finds the folder from either place) is `desktop.ps1` for Linux, POSIX `sh`:
+
+- **Its own Node**, as on Windows: the newest 24 at or above `NODE_MIN` (the
+  same floor as `node-runtime.ps1`; raise both together), fetched once into
+  `runtime/node-linux-<arch>`, checked against nodejs.org's `SHASUMS256.txt`
+  with `sha256sum`, moved into place rather than unpacked there.
+- **The `@everything/shared` link is relative** (`../../packages/shared`), so
+  moving the folder keeps it: the lesson of the Windows junction, which held an
+  absolute path.
+- **Signing in** is `cli/sign-in.ts`, asking in the terminal.
+- **Running** is a `nohup` child with a pid file, matched by the folder with
+  its separator; **`autostart on`** writes a systemd *user* unit instead, which
+  starts with the session in SteamOS's game mode as well as its desktop, where
+  an XDG autostart entry would run in the desktop only. No root, and nothing
+  written outside the folder but that unit.
+
+**Not verified**: the script has not run on Linux. Built and listed here; the
+archive's agent path is what `linux-check` imports on plain Node.
+
+**Offered from the app only where it means something** (2026-11-29, asked
+for). Settings → Devices has a card of its own under This device
+(`DesktopDownload card`), no longer inside Sign in another device, and it
+appears only when:
+
+- **this browser's machine can run one**: `downloadableHere` reads Chromium's
+  client hints, then the user agent, ruling out phones, iPads and Chromebooks
+  before believing "Linux". Windows is offered the desktop app, Linux the
+  Linux one; a Mac nothing;
+- **it is not the PC running the server** (`here.hostPc`, which is
+  `isLocal`), which has the full app;
+- **and that machine does not already run this version.** Every agent request
+  carries `x-everything-agent: <version>; <platform>` (`client.ts`), and the
+  server remembers, in memory, the version last heard from each machine
+  (`agent-versions.ts`), a machine being its tailnet address: the socket's, or
+  through `tailscale serve` the first `X-Forwarded-For`. That header is anyone's
+  to set, **which is acceptable only because all it decides is whether a button
+  is drawn**; trust never reads it. An older agent is offered "Update … to
+  <version>"; one from before the header counts as older.
+
+The voice screen's link is `only="windows"`, voice being Windows-only, with its
+lead-in sentence passed as `lead` so it goes with the button. `POST
+/api/desktop-app/ticket` takes `{ kind: 'windows' | 'linux' }` (none is an older
+PWA, which means Windows), the ticket names its file, and the Linux file is
+fetched from the release and checked against `SHA256SUMS.txt` the same way.
+**The device always downloads from this server**, never GitHub: the server
+fetches from the release at most once per version, and keeps it.
+
+Verified in the pane with the route's `here` and the browser's platform faked,
+and every write blocked: Linux with no agent offered the download, an older
+agent the update, the same version and a phone and the host PC nothing, Windows
+the desktop app. And a real ticket for the Linux file served the file on disk
+byte for byte. `smoke` and `attention-devices-check` cover the route and the
+lookup. **Not verified**: through `tailscale serve` from a second machine,
+which is what proves the forwarded address.
 
 ### Releases, and updating without losing anything
 
@@ -407,3 +482,6 @@ of exceptions somebody has to keep current.
   file only an "older" release listed. After the update all of it was intact
   and backed up, and only that file was gone.
 
+**`publish-check` reads new files too** (2026-12-22): untracked ones git would
+not ignore, since those go in with the next `git add -A`. It read tracked files
+only, so a secret in a new file passed the check run just before committing it.

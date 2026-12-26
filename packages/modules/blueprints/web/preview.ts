@@ -109,7 +109,8 @@ export function previewNumber(graph: Graph, id: string, scope: PreviewScope, see
     const { values, exact } = span(range.low, range.high);
     return { kind: 'values', values, exact };
   }
-  return { kind: 'wrong', why: 'Only a Random number, a Variable or a Math box has a number to give.' };
+  if (node.type === 'list-count') return { kind: 'later', why: 'How many are in the list comes in when it runs.' };
+  return { kind: 'wrong', why: 'Only a Random number, a Variable, a Math box or How many in a list has a number to give.' };
 }
 
 /** What a sum on `node` comes to, with its letters' wires and the variables filled in. */

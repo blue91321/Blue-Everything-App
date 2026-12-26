@@ -38,7 +38,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { db } from './db/client.js';
 import { devices } from './db/schema.js';
@@ -368,7 +368,7 @@ const isOwner = (request: FastifyRequest) =>
 const LINK_PER_MINUTE = 20;
 let linkWindow = { at: 0, count: 0 };
 
-const shown = (l: PeerLink) => ({
+const shown = (l: PeerLink, seen: Map<string, number | null>) => ({
   id: l.id,
   name: l.name,
   url: l.url,
@@ -377,7 +377,28 @@ const shown = (l: PeerLink) => ({
   theirs: l.theirs,
   problem: l.problem,
   checkedAt: l.checkedAt,
+  seenAt: seen.get(l.deviceId) ?? null,
 });
+
+/**
+ * When each link's server last asked this one anything, from its key's
+ * `lastSeenAt`: proof that they can reach this server, which is the half of
+ * "does it work both ways" this side cannot test by asking (2026-11-29, for the
+ * guide on Manga → More → Sharing).
+ */
+async function seenTimes(links: PeerLink[]): Promise<Map<string, number | null>> {
+  if (links.length === 0) return new Map();
+  const rows = await db
+    .select({ id: devices.id, at: devices.lastSeenAt })
+    .from(devices)
+    .where(inArray(devices.id, links.map((l) => l.deviceId)));
+  return new Map(rows.map((r) => [r.id, r.at]));
+}
+
+const shownOne = async (l: PeerLink) => shown(l, await seenTimes([l]));
+
+/** Links whose server has said hello since this one started: the first hello is announced, so a screen waiting on "can they reach you" ticks without a reload. */
+const greeted = new Set<string>();
 
 const refuse = (reply: FastifyReply, code: number, error: string) => reply.code(code).send({ error });
 
@@ -441,6 +462,11 @@ export async function peerRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/peer/hello', async (request, reply) => {
     const peer = peerOf(request);
     if (!peer) return refuse(reply, 403, 'only for linked servers');
+    if (!greeted.has(peer.id)) {
+      greeted.add(peer.id);
+      // After the key's lastSeenAt is written (auth's write is not awaited).
+      setTimeout(() => changes.emitChange('all'), 300).unref();
+    }
     return { name: await ownLabel(), share: peer.share, version: VERSION };
   });
 
@@ -476,7 +502,7 @@ export async function peerRoutes(app: FastifyInstance): Promise<void> {
     await Promise.all(links.map((l) => freshPeer(l.id)));
     return {
       own: await ownPeerUrl(),
-      links: linkedPeers().map(shown),
+      links: await seenTimes(linkedPeers()).then((seen) => linkedPeers().map((l) => shown(l, seen))),
       codes: readStore().codes.filter((c) => c.expiresAt > Date.now()).length,
       defaults: DEFAULT_SHARE,
     };
@@ -553,7 +579,7 @@ export async function peerRoutes(app: FastifyInstance): Promise<void> {
     writeStore(store);
     await checkPeer(link.id);
     changes.emitChange('all');
-    return shown(peerById(link.id) ?? link);
+    return shownOne(peerById(link.id) ?? link);
   });
 
   /** What this side shares with one server. Each switch is this side's own. */
@@ -569,14 +595,14 @@ export async function peerRoutes(app: FastifyInstance): Promise<void> {
     if (!link) return refuse(reply, 404, 'no such linked server');
     void peerFetch(link, '/api/peer/changed', { body: {}, timeoutMs: 8_000 });
     changes.emitChange('all');
-    return shown(link);
+    return shownOne(link);
   });
 
   app.post('/api/peers/:id/check', async (request, reply) => {
     if (!isOwner(request)) return refuse(reply, 403, 'only your own devices manage linked servers');
     const link = await checkPeer((request.params as { id: string }).id);
     if (!link) return refuse(reply, 404, 'no such linked server');
-    return shown(link);
+    return shownOne(link);
   });
 
   /** Unlink: their key here is revoked, and they are told, so this one's there goes too. */

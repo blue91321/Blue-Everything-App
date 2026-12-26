@@ -167,6 +167,7 @@ import { glideStep, releaseVelocity, STOP_SPEED, type DragSample } from './glide
 import { magnetTarget, reachFor, SETTLED_PX, type MagnetSpot } from './magnet';
 import { settlePlan, settleTarget } from './settle';
 import { useTakeScreen } from './take-screen';
+import { documentTop, isZoomed, scrollToY } from '@app/zoom';
 import { useFarPages } from './far-pages';
 import { bytesOf } from './original-size';
 import { forgetPrint, markFixed, notePrint, wasFixed } from './chapter-prints';
@@ -686,7 +687,7 @@ export function Reader({
   const underneath = useRef(window.scrollY);
   useEffect(() => {
     const y = underneath.current;
-    return () => window.scrollTo(0, y);
+    return () => scrollToY(y);
   }, []);
   useTakeScreen();
 
@@ -703,6 +704,8 @@ export function Reader({
   /** The same, readable from handlers made on an earlier render. */
   const atEndRef = useRef(false);
   const top = useRef<HTMLDivElement>(null);
+  /** The top bar, measured so a chapter can start where it ends. */
+  const bar = useRef<HTMLDivElement>(null);
   const strip = useRef<HTMLDivElement>(null);
   /** Whether pages mode is showing, and its sheets: read by handlers made on earlier renders. */
   const pagesRef = useRef(false);
@@ -1099,7 +1102,7 @@ export function Reader({
     if (!target || kids.length === 0) return false;
     const at = Math.min(target.page, kids.length - 1);
     const y = placeY(at, target.offset);
-    if (y !== null) window.scrollTo(0, Math.max(0, y));
+    if (y !== null) scrollToY(Math.max(0, y));
     // A sheet is the screen's height whatever is in it, so nothing arriving above moves it.
     if (pagesRef.current) return true;
     return kids.slice(0, at + 1).every(loaded);
@@ -1340,6 +1343,8 @@ export function Reader({
    * in a layout effect, so the jump is never painted.
    */
   const anchor = useRef<{ page: number; offset: number } | null>(null);
+  /** The same, when what is under the read line is a chapter kept above (Endless): the page itself, and how far down it. */
+  const anchorAbove = useRef<{ el: Element; offset: number } | null>(null);
 
   /*
    * ### Scroll or pages
@@ -1408,7 +1413,7 @@ export function Reader({
      * at page 87 of 92 two seconds after it opened. Reported as chapters on
      * the desktop starting midway, never opened before.
      */
-    if (el && !el.classList.contains('manga-page-waiting')) still.current = { el, at: el.getBoundingClientRect().top + window.scrollY };
+    if (el && !el.classList.contains('manga-page-waiting')) still.current = { el, at: documentTop(el) };
   };
   const holdStill = () => {
     if (!holdingStill || returning.current) {
@@ -1417,13 +1422,15 @@ export function Reader({
     }
     const had = still.current;
     if (had?.el.isConnected) {
-      const moved = had.el.getBoundingClientRect().top + window.scrollY - had.at;
+      const moved = documentTop(had.el) - had.at;
       if (Math.abs(moved) > 1) window.scrollBy(0, moved);
     }
     takeAnchor();
   };
   const holdStillRef = useRef(holdStill);
   holdStillRef.current = holdStill;
+  const takeAnchorRef = useRef(takeAnchor);
+  takeAnchorRef.current = takeAnchor;
   useLayoutEffect(() => holdStillRef.current());
   useEffect(() => {
     if (!holdingStill) return;
@@ -1733,7 +1740,7 @@ export function Reader({
     const here = viewing?.id ?? chapter.id;
     return { blocks, at: blocks.findIndex((b) => b.dataset.chapterBlock === here) };
   };
-  const scrollToBlock = (block: HTMLElement) => window.scrollTo(0, window.scrollY + block.getBoundingClientRect().top);
+  const scrollToBlock = (block: HTMLElement) => scrollToY(window.scrollY + block.getBoundingClientRect().top);
   const goNext = (finishing: boolean) => {
     if (prefs.infinite && !pagesMode && !carrying()) {
       const { blocks, at } = blockInView();
@@ -1759,7 +1766,7 @@ export function Reader({
     setViewing(null);
     if (wasAbove) {
       setTimeout(() => {
-        if (strip.current) window.scrollTo(0, window.scrollY + strip.current.getBoundingClientRect().top);
+        if (strip.current) scrollToY(window.scrollY + strip.current.getBoundingClientRect().top);
       }, 0);
     }
   };
@@ -1967,11 +1974,11 @@ export function Reader({
     const el = strip.current;
     // The strip's slide keeps handing the browser the fraction, which a scaled screen can use.
     if (!el || !pagesRef.current) {
-      window.scrollTo(0, y);
+      scrollToY(y);
       return;
     }
     const whole = Math.round(y);
-    window.scrollTo(0, whole);
+    scrollToY(whole);
     const rest = y - whole;
     el.style.transform = Math.abs(rest) > 0.01 ? `translate3d(0, ${(-rest).toFixed(3)}px, 0)` : '';
   };
@@ -2000,12 +2007,33 @@ export function Reader({
       setTimeout(stillAgain, 120);
       return;
     }
+    // Pinched in, it waits for the zoom to go back out, which asks again.
+    if (isZoomed()) return;
     moving.current = false;
     if (deferredLayout.current) {
       deferredLayout.current = false;
       setRelayout((n) => n + 1);
     }
   };
+
+  /*
+   * A pairing worked out while the page is pinched in is laid out after:
+   * laying it out puts you back on your page, away from what you zoomed in on.
+   */
+  useEffect(() => {
+    const view = window.visualViewport;
+    if (!pagesMode || !view) return;
+    let was = isZoomed();
+    const onZoom = () => {
+      const now = isZoomed();
+      if (now) moving.current = true;
+      else if (was) stillAgain();
+      was = now;
+    };
+    view.addEventListener('resize', onZoom);
+    return () => view.removeEventListener('resize', onZoom);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pagesMode]);
 
   const startGlide = (velocity: number) => {
     stopGlide();
@@ -2089,7 +2117,7 @@ export function Reader({
     }
     if (Math.abs(to - from) <= SETTLED_PX) return;
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-      window.scrollTo(0, to);
+      scrollToY(to);
       return;
     }
     const plan = settlePlan(from, to, velocity);
@@ -2119,8 +2147,8 @@ export function Reader({
       clearTimeout(landing.current);
       landing.current = null;
     }
-    // A smooth scroll under way is ended by an instant one to where it has got to. Not after a slide of ours, which is where it last put the page.
-    if (!caught) window.scrollTo(0, window.scrollY);
+    // A smooth scroll under way is ended by an instant one to where it has got to. Not after a slide of ours, which is where it last put the page, nor pinched in, where a touch is moving about the page (`zoom.ts`).
+    if (!caught && !isZoomed()) scrollToY(window.scrollY);
     return caught;
   };
 
@@ -2137,7 +2165,7 @@ export function Reader({
     if (landing.current) clearTimeout(landing.current);
     landing.current = setTimeout(() => {
       landing.current = null;
-      if (goal !== null && Math.abs(window.scrollY - goal) > 2) window.scrollTo(0, goal);
+      if (goal !== null && Math.abs(window.scrollY - goal) > 2) scrollToY(goal);
     }, 450);
   };
 
@@ -2207,7 +2235,7 @@ export function Reader({
           t.base = to;
           t.origin = p.clientY;
         }
-        window.scrollTo(0, to);
+        scrollToY(to);
       }
       handAt.current = performance.now();
       // When the finger was there, not when this ran: a busy frame would otherwise read as a sudden change of speed.
@@ -2217,7 +2245,15 @@ export function Reader({
     };
     const end = (e: TouchEvent) => {
       const g = t;
-      if (!g || e.touches.length > 0) return;
+      if (e.touches.length > 0) return;
+      if (!g) {
+        // The last finger of a pinch that began as a drag.
+        if (fingerDown.current) {
+          fingerDown.current = false;
+          stillAgain();
+        }
+        return;
+      }
       t = null;
       fingerDown.current = false;
       if (!g.axis) {
@@ -2275,7 +2311,7 @@ export function Reader({
     const settle = () => {
       timer = null;
       if (handAt.current >= wheelAt) return;
-      if (touches > 0 || drag.current || glide.current || returning.current || landing.current) return;
+      if (touches > 0 || drag.current || glide.current || returning.current || landing.current || isZoomed()) return;
       const all = sheetEls();
       if (all.length === 0) return;
       const screen = window.innerHeight;
@@ -2287,7 +2323,7 @@ export function Reader({
       // Finished by hand if the slide has not got there and nobody has touched the screen since: a smooth scroll sometimes does not run at all in a window that is not drawing.
       const touchedAt = lastTouch.current;
       setTimeout(() => {
-        if (lastTouch.current === touchedAt && pagesRef.current && touches === 0 && Math.abs(window.scrollY - to) > SETTLED_PX) window.scrollTo(0, to);
+        if (lastTouch.current === touchedAt && pagesRef.current && touches === 0 && Math.abs(window.scrollY - to) > SETTLED_PX) scrollToY(to);
       }, 700);
     };
     const soon = () => {
@@ -2381,7 +2417,7 @@ export function Reader({
     const want = d.last - e.clientY + d.carry;
     d.last = e.clientY;
     const before = window.scrollY;
-    window.scrollTo(0, before + want);
+    scrollToY(before + want);
     d.carry = Math.max(-1, Math.min(1, want - (window.scrollY - before)));
     const now = performance.now();
     d.samples.push({ t: now, y: e.clientY });
@@ -2487,8 +2523,13 @@ export function Reader({
       (change.pagesPx !== undefined && change.pagesPx !== prefs.pagesPx) ||
       (change.rightToLeft !== undefined && change.rightToLeft !== prefs.rightToLeft) ||
       change.autoMode !== undefined
-    )
+    ) {
       anchor.current = where();
+      const above = behindInView();
+      const el = above ? blockOf(above.id)?.querySelectorAll(':scope > img, :scope > .manga-page-waiting, :scope > .manga-page-rest')[above.page] : null;
+      const box = el?.getBoundingClientRect();
+      anchorAbove.current = el && box && box.height > 0 ? { el, offset: Math.min(1, (READ_LINE - box.top) / box.height) } : null;
+    }
     setPrefs(change);
   };
   /*
@@ -2506,12 +2547,21 @@ export function Reader({
       if (returnTo()) arrived();
       return;
     }
+    // Reading a chapter kept above: its page is put back, not the start of the one below, which is the nearest place `where` knows.
+    const above = anchorAbove.current;
+    anchorAbove.current = null;
+    if (above?.el.isConnected && !pagesRef.current) {
+      anchor.current = null;
+      const box = above.el.getBoundingClientRect();
+      scrollToY(Math.max(0, window.scrollY + box.top + above.offset * box.height - READ_LINE));
+      return;
+    }
     const measured = lastPlace.current?.chapter === undefined || lastPlace.current.chapter === chapter.id ? lastPlace.current : null;
     const place = anchor.current ?? measured;
     anchor.current = null;
     if (!place) return;
     const y = placeY(place.page, place.offset);
-    if (y !== null) window.scrollTo(0, Math.max(0, y));
+    if (y !== null) scrollToY(Math.max(0, y));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefs.width, prefs.pagesZoom, prefs.sizeBy, prefs.widthPx, prefs.screenWidth, prefs.pagesPx, layoutSig]);
 
@@ -2759,6 +2809,70 @@ export function Reader({
     box.scrollLeft = current.offsetLeft - box.clientWidth / 2 + current.offsetWidth / 2;
   }, [page, visible, total]);
 
+  /*
+   * In scroll mode the chapter starts where the top bar ends (manga.css,
+   * `--manga-bar`), so the bar up as a chapter opens covers none of its first
+   * page. Measured rather than worked out in CSS: the bar is 54px, and taller
+   * while "3 of 40 loaded" or what is ahead shows under the number. Written to
+   * the DOM, not state, so a change in the bar does not redraw the reader.
+   */
+  useEffect(() => {
+    const el = bar.current;
+    const root = top.current;
+    if (!el || !root) return;
+    const measure = () => {
+      root.style.setProperty('--manga-bar', `${el.offsetHeight}px`);
+      // The space above every page just changed, with no redraw to notice it. At the very top the first page goes with the bar; anywhere else you stay put.
+      if (window.scrollY <= 1) takeAnchorRef.current();
+      else holdStillRef.current();
+    };
+    measure();
+    if (typeof ResizeObserver !== 'function') return;
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+
+  /*
+   * Pages mode: room before the first page for it to come to the middle of
+   * the screen (`leadIn`, 2026-11-30). The strip's padding is the peek, which
+   * is enough for a page as tall as the screen; a short first page (a spread
+   * on a phone held upright) needs half of what it leaves of the screen, or
+   * there is nothing above it to scroll up into and it sits at the top. Set
+   * on the element, beside React, and kept up as the first sheet's size
+   * changes. The first sheet's middle is then the same place in the document
+   * whatever its height, so a page arriving there does not move it.
+   */
+  useEffect(() => {
+    const el = strip.current;
+    if (!el) return;
+    if (!pagesMode) {
+      el.style.removeProperty('padding-top');
+      return;
+    }
+    const first = el.querySelector<HTMLElement>(':scope > .manga-sheet');
+    if (!first) return;
+    const leadIn = () => {
+      const peek = parseFloat(getComputedStyle(el).getPropertyValue('--peek')) || 26;
+      el.style.paddingTop = `${Math.max(peek, (window.innerHeight - first.offsetHeight) / 2)}px`;
+    };
+    leadIn();
+    if (typeof ResizeObserver !== 'function') return;
+    const watch = new ResizeObserver(leadIn);
+    watch.observe(first);
+    return () => watch.disconnect();
+  }, [pagesMode, sheets, viewport, chapter.id]);
+
+  /*
+   * How wide the pages are, for every chapter on screen. One value for all of
+   * them (2026-12-23): the chapters above had `prefs.width` written out for
+   * themselves, which is only the Window setting's number, so at Fixed or
+   * Screen a chapter changed size the moment the next one joined on below it.
+   * Read again at every redraw, and a resize redraws (`viewport`): a window
+   * moved to another screen takes that screen's size.
+   */
+  const stripSize = sizeStyle(prefs, { w: window.screen.availWidth, h: window.screen.availHeight }) as React.CSSProperties;
+
   return createPortal(
     <div
       className={[
@@ -2767,6 +2881,7 @@ export function Reader({
         prefs.scrollbar ? '' : 'no-scrollbar',
         prefs.dragToScroll ? 'draggable' : '',
         refused && !readAnyway ? 'pages-refused' : '',
+        pagesMode ? 'pages-mode' : '',
       ]
         .filter(Boolean)
         .join(' ')}
@@ -2786,6 +2901,7 @@ export function Reader({
     >
       <div
         className="manga-reader-chrome top"
+        ref={bar}
         onPointerDown={touched}
         onKeyDown={touched}
         onFocusCapture={touched}
@@ -2973,15 +3089,21 @@ export function Reader({
           {kept && sourceCheck.reading && total !== null && (
             <div className="manga-source-check-others">
               <span className="meta">
-                The Local collection keeps chapter {chapter.number} with {kept.pages} page{kept.pages === 1 ? '' : 's'}; this copy has {total}.
+                {kept.deleted
+                  ? `Chapter ${chapter.number} was deleted from the Local collection.`
+                  : `The Local collection keeps chapter ${chapter.number} with ${kept.pages} page${kept.pages === 1 ? '' : 's'}; this copy has ${total}.`}
               </span>
               <button
                 className="btn"
                 disabled={replacing}
-                title={`Save ${sourceCheck.sourceName}'s copy in the Local collection in place of the one kept. The kept one stays until this one is saved whole.`}
+                title={
+                  kept.deleted
+                    ? `Save ${sourceCheck.sourceName}'s copy in the Local collection in place of the one deleted.`
+                    : `Save ${sourceCheck.sourceName}'s copy in the Local collection in place of the one kept. The kept one stays until this one is saved whole.`
+                }
                 onClick={() => void replaceKept({ sourceName: sourceCheck.sourceName, chapterId: chapter.id })}
               >
-                {replacing ? 'Asking…' : 'Keep this copy instead'}
+                {replacing ? 'Asking…' : kept.deleted ? 'Keep this copy' : 'Keep this copy instead'}
               </button>
               {replaceNote && <span className="meta">{replaceNote}</span>}
             </div>
@@ -3090,7 +3212,8 @@ export function Reader({
             className="manga-strip manga-strip-before"
             data-chapter-block={c.id}
             data-chapter-number={c.number}
-            style={{ '--page-width': `${prefs.width}%` } as React.CSSProperties}
+            // The same size as the chapter being read, however that is measured: a page must not change size as the next chapter joins on.
+            style={stripSize}
           >
             {/* In the slot the notices take in the chapter being read, so the pages below keep their places and are not drawn again. */}
             {null}
@@ -3111,11 +3234,10 @@ export function Reader({
         )),
         <div
           key={chapter.id}
-          className={`manga-strip${pagesMode ? ' paged' : ''}`}
+          className={`manga-strip${pagesMode ? ' paged' : ''}${behind.length > 0 ? ' manga-strip-joined' : ''}`}
           ref={strip}
           data-chapter-block={chapter.id}
-          // Read again at every redraw, and a resize redraws (`viewport`): a window moved to another screen takes that screen's size.
-          style={sizeStyle(prefs, { w: window.screen.availWidth, h: window.screen.availHeight }) as React.CSSProperties}
+          style={stripSize}
         >
           {behind.length > 0 && notices}
           {sheets
@@ -3151,36 +3273,44 @@ export function Reader({
             * so reaching the end of what exists reads as an arrival rather
             * than as the reader dropping you on the list.
             */}
-          <button
-            className={hasNext ? 'btn primary' : 'btn manga-last-chapter'}
-            onClick={() => {
-              // In Endless, the same as the arrow: carry on into the next and go down to it.
-              if (hasNext) return goNext(true);
-              onFinished(chapter.number);
-            }}
-          >
-            {hasNext
-              ? preview
-                ? 'Next chapter'
-                : 'Finished — next chapter'
-              : (lastLabel ?? (preview ? 'Last chapter — back' : 'Last chapter finished ✓'))}
-          </button>
           {/*
-            * The second destination, and only when there is one — see
-            * `skipTarget`. It sits beside the ordinary button rather than
-            * replacing it, because which is right depends on something only
-            * you can see: whether this chapter was a compilation of the point
-            * chapters after it, or whether those come next.
+            * The ways on are one group, which stacks on a narrow screen
+            * (2026-12-12). Three buttons in a row that could not wrap were
+            * 448px at a phone's 375 whenever the skip showed, so the page could
+            * be pushed sideways: a dark bar down the right of every page.
             */}
-          {onSkip && skipTo !== null && (
+          <div className="manga-reader-onward">
             <button
-              className="btn subtle"
-              onClick={() => onSkip(true)}
-              title={preview ? undefined : `Marks everything up to ${skipTo} read`}
+              className={hasNext ? 'btn primary' : 'btn manga-last-chapter'}
+              onClick={() => {
+                // In Endless, the same as the arrow: carry on into the next and go down to it.
+                if (hasNext) return goNext(true);
+                onFinished(chapter.number);
+              }}
             >
-              {preview ? `Skip to ${skipTo}` : `Finished — skip to ${skipTo}`}
+              {hasNext
+                ? preview
+                  ? 'Next chapter'
+                  : 'Finished — next chapter'
+                : (lastLabel ?? (preview ? 'Last chapter — back' : 'Last chapter finished ✓'))}
             </button>
-          )}
+            {/*
+              * The second destination, and only when there is one — see
+              * `skipTarget`. It sits beside the ordinary button rather than
+              * replacing it, because which is right depends on something only
+              * you can see: whether this chapter was a compilation of the point
+              * chapters after it, or whether those come next.
+              */}
+            {onSkip && skipTo !== null && (
+              <button
+                className="btn subtle"
+                onClick={() => onSkip(true)}
+                title={preview ? undefined : `Marks everything up to ${skipTo} read`}
+              >
+                {preview ? `Skip to ${skipTo}` : `Finished — skip to ${skipTo}`}
+              </button>
+            )}
+          </div>
         </div>
       )}
 

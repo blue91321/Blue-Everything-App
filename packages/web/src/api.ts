@@ -196,9 +196,11 @@ async function requestNow<T>(path: string, init: RequestInit = {}): Promise<T> {
 
     const started = send<T>(path, init, method);
     inFlight.set(path, started);
-    // `finally` on the promise rather than await/try, so the entry is cleared
+    // On the promise rather than await/try, so the entry is cleared
     // for a rejection too — a failed fetch must not wedge the path forever.
-    void started.finally(() => inFlight.delete(path));
+    // Both arms, since `finally` passes a rejection on, and nobody is listening to this one.
+    const over = () => void inFlight.delete(path);
+    started.then(over, over);
     return started;
   }
 
@@ -420,10 +422,19 @@ async function secretNow<T>(path: string, init: RequestInit = {}): Promise<T> {
  * The status is kept as a fallback rather than dropped: a proxy error page or a
  * crash before the handler produces no JSON at all, and "failed (502)" is still
  * better than an empty string.
+ *
+ * **An address the server does not have** is the one answer put in other words
+ * (2026-12-24). The screens are files and are new at once; the server is the
+ * code it started with, so after a change this means the restart has not
+ * happened, which "no such endpoint" did not say to somebody who had just
+ * pressed Restart.
  */
 async function errorMessage(response: Response, method: string, path: string): Promise<string> {
   try {
     const body = (await response.json()) as { error?: unknown };
+    if (response.status === 404 && body.error === 'no such endpoint') {
+      return `${onServersMachine() ? 'this PC' : thePc()} is still running an older version of the app. Restart it there, then try again`;
+    }
     if (typeof body.error === 'string' && body.error.trim() !== '') return body.error;
   } catch {
     // Not JSON, or no body. Fall through to the status.
@@ -479,10 +490,24 @@ export const api = {
 
   /** Blue Everything Desktop, from this server: see `routes/desktop-app.ts`. */
   desktopApp: {
-    get: () => request<{ version: string; ready: boolean; bytes: number | null; releases: string }>('/api/desktop-app'),
+    get: () =>
+      request<{
+        version: string;
+        releases: string;
+        /** Absent from a server older than the Linux download. */
+        downloads?: Record<'windows' | 'linux', { ready: boolean; bytes: number | null }>;
+        ready: boolean;
+        bytes: number | null;
+        /** What the machine asking already runs; absent from an older server. */
+        here?: { hostPc: boolean; agent: { version: string | null; platform: string | null } | null };
+      }>('/api/desktop-app'),
     // The first time, the server may be fetching 60MB from GitHub before it answers.
-    ticket: () =>
-      request<{ url: string; bytes: number | null }>('/api/desktop-app/ticket', { method: 'POST', signal: AbortSignal.timeout(10 * 60_000) }),
+    ticket: (kind: 'windows' | 'linux') =>
+      request<{ url: string; bytes: number | null }>('/api/desktop-app/ticket', {
+        method: 'POST',
+        body: JSON.stringify({ kind }),
+        signal: AbortSignal.timeout(10 * 60_000),
+      }),
   },
 
   /** What this person is called, to friends on this PC. Null takes it off. */
@@ -667,7 +692,8 @@ export const api = {
   },
 
   restart: {
-    status: () => request<{ available: boolean; local: boolean; script: string | null }>('/api/restart'),
+    /** `startedAt` changes when it has restarted; `reason` is why it cannot. Both absent from an older server. */
+    status: () => request<{ available: boolean; local: boolean; script: string | null; startedAt?: number; reason?: string | null }>('/api/restart'),
     now: () => post<{ ok: boolean; restarting: boolean }>('/api/restart'),
   },
 

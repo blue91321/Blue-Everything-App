@@ -208,6 +208,17 @@
   height: auto;
 }
 
+/*
+ * A chapter that opened below another (Endless) is a screen tall from the
+ * start (2026-12-23). It has no pages for a moment, and the buttons that were
+ * at the foot have gone, so somebody at the very bottom had the page shorten
+ * under them and was pulled 68px back up.
+ */
+.manga-strip-joined {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
 /* A page of a chapter far above, its picture let go: a blank of exactly its size (`rest` in Reader.tsx). */
 .manga-page-rest {
   display: block;
@@ -836,6 +847,50 @@ div.manga-chapter-row {
   cursor: pointer;
 }
 
+/* The chapter's own menu, beside its ⬇: quiet, since most rows never need it. */
+.manga-chapter-more {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin: 0 -6px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.manga-chapter-more svg {
+  width: 18px;
+  height: 18px;
+}
+
+@media (hover: hover) {
+  .manga-chapter-more:hover {
+    color: var(--text);
+    background: var(--surface);
+  }
+}
+
+/* On a phone the two dates stay on one line: the room comes from the gaps, not the words. */
+@media (max-width: 600px) {
+  div.manga-chapter-row {
+    gap: 6px;
+  }
+
+  .manga-chapter-row .manga-chapter-open {
+    gap: 8px;
+  }
+
+  .manga-chapter-more {
+    margin: 0 -4px;
+  }
+}
+
 .manga-chapter-save.saved {
   border-color: var(--accent);
   color: var(--accent);
@@ -1148,7 +1203,7 @@ div.manga-chapter-row {
   bottom: 0;
   z-index: 15;
   display: grid;
-  /* A fifth of a phone; on a wide window, five together in the middle rather than 240px apart. */
+  /* A fifth of a phone; on a wide window, all together in the middle rather than 240px apart. */
   grid-template-columns: repeat(5, minmax(0, 140px));
   justify-content: center;
   margin: 0 calc(-1 * var(--gap));
@@ -1199,6 +1254,7 @@ div.manga-chapter-row {
  * two definitions of one shelf and the second to drift.
  */
 .manga-shelf-panel,
+.manga-home,
 .manga-library {
   container: manga-library / inline-size;
 }
@@ -1219,6 +1275,11 @@ div.manga-chapter-row {
   align-items: center;
   gap: 6px;
   flex: none;
+}
+
+.manga-sort:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .manga-lib-count {
@@ -1292,6 +1353,242 @@ div.manga-chapter-row {
   overflow-wrap: anywhere;
 }
 
+/* ---- home: shelves stacked on one screen (`Home.tsx`) ---- */
+
+.manga-home-top {
+  display: flex;
+  justify-content: center;
+}
+
+.manga-home-row {
+  margin-bottom: 20px;
+}
+
+.manga-home-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin-bottom: 4px;
+}
+
+.manga-home-head button {
+  flex: none;
+  min-height: 36px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.manga-home-head .manga-home-name {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 5rem;
+  font-weight: 600;
+}
+
+.manga-home-name .count,
+.manga-home-sort {
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 400;
+}
+
+.manga-home-sort {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.manga-home-sort select {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 8px;
+  font-size: 0.8rem;
+}
+
+.manga-home-rule {
+  flex: 1 1 0;
+  border-top: 1px solid var(--border);
+}
+
+.manga-home-arrows {
+  display: none;
+  flex: none;
+  gap: 4px;
+}
+
+.manga-home-arrows button {
+  width: 32px;
+  font-size: 1.4rem;
+  line-height: 1;
+}
+
+.manga-home-arrows button:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.manga-home-head .manga-home-more {
+  width: 32px;
+}
+
+/* A finger pushes the row itself. */
+@media (hover: hover) {
+  .manga-home-arrows {
+    display: flex;
+  }
+}
+
+/* The size of a row of covers, so the ones under it are where they will be. */
+.manga-home-wait {
+  height: 200px;
+}
+
+/* Room round the covers for the outline a hovered one gets, which a scrolling box would cut off. */
+.manga-home-strip {
+  display: flex;
+  gap: 10px;
+  margin: 0 -4px;
+  padding: 4px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.manga-home-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.manga-home-strip-item {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 104px;
+}
+
+.manga-home-strip-when {
+  height: 1.3rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.manga-home-strip-all {
+  aspect-ratio: 5 / 7;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-raised);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.manga-home-strip-item.lead {
+  width: 264px;
+}
+
+.manga-home-lead {
+  display: flex;
+  background: var(--surface-raised);
+  border-radius: 6px;
+}
+
+.manga-home-lead-cover {
+  flex: none;
+  width: 104px;
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.manga-home-lead-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 10px;
+}
+
+.manga-home-lead-text .title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.manga-home-lead-text .btn {
+  align-self: flex-start;
+  margin-top: auto;
+}
+
+@container manga-library (min-width: 560px) {
+  .manga-home-strip {
+    gap: 14px;
+  }
+
+  .manga-home-strip-item,
+  .manga-home-lead-cover {
+    width: 144px;
+  }
+
+  .manga-home-strip-item.lead {
+    width: 330px;
+  }
+
+  .manga-home-wait {
+    height: 250px;
+  }
+}
+
+/* The words go on a phone; the box beside the shelf's name says enough. */
+@container manga-library (max-width: 559px) {
+  .manga-home-sort > span {
+    display: none;
+  }
+}
+
+.manga-home-arrange {
+  max-width: 480px;
+  margin: 0 auto 16px;
+}
+
+.manga-home-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.manga-home-line.dragging {
+  background: var(--surface-raised);
+}
+
+.manga-home-grip {
+  width: 40px;
+  height: 44px;
+  background: none;
+  border: 0;
+  color: var(--muted);
+  font: inherit;
+  cursor: grab;
+  touch-action: none;
+}
+
 /* What the shelf shows: a row that wraps rather than scrolls sideways, so every
    filter is visible at once on a phone. */
 .manga-lib-filters {
@@ -1346,6 +1643,289 @@ div.manga-chapter-row {
 
 .manga-lib-tag.on {
   border-color: var(--accent);
+}
+
+/* The Filter panel, and the same rows for changing what a shelf that fills itself asks for. */
+.manga-lib-panel {
+  margin-top: 10px;
+}
+
+.manga-lib-save {
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.manga-lib-panel > .meta {
+  margin: 8px 0 0;
+}
+
+.manga-lib-show {
+  width: 100%;
+  margin-top: 10px;
+}
+
+.manga-lib-rules {
+  margin: 8px 0 0;
+}
+
+/* The + after the shelves: as tall as they are, and wide enough for a thumb. */
+.manga-shelf-add {
+  justify-content: center;
+  min-width: 40px;
+}
+
+/* More → Shelves: one shelf and what can be done to it, with its filters and the covers they find opened under it. */
+.manga-shelf-row {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.manga-shelf-row > .meta {
+  margin: 6px 0 0;
+}
+
+/*
+ * As wide as what is in it wants rather than the window: a name, a few filters
+ * and four covers across read as one thing at this width, and as a line
+ * stretched thin at twelve hundred pixels.
+ */
+.manga-shelves {
+  max-width: 640px;
+}
+
+.manga-shelves .manga-shelf-name,
+.manga-shelves .manga-rules-add,
+.manga-shelves .manga-case-find {
+  max-width: 24rem;
+}
+
+/* What kind of shelf: three across, or one under another where that would squeeze the words. */
+.manga-shelf-kinds {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.manga-shelf-kind {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.manga-shelf-kind.on {
+  border-color: var(--accent);
+  background: var(--surface-raised);
+}
+
+.manga-shelf-kind:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* Filling and arranging a display case. */
+.manga-case {
+  margin-top: 8px;
+}
+
+.manga-case > .meta {
+  margin: 8px 0 0;
+}
+
+.manga-case-found {
+  display: flex;
+  flex-direction: column;
+  max-width: 24rem;
+  margin-top: 6px;
+}
+
+.manga-case-offer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.manga-case-offer:hover {
+  background: var(--surface-raised);
+}
+
+.manga-case-offer .truncate {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.manga-case-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 12px 10px;
+  margin-top: 10px;
+}
+
+.manga-case-item {
+  position: relative;
+  min-width: 0;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.manga-case-item.dragging {
+  z-index: 1;
+  cursor: grabbing;
+  opacity: 0.75;
+}
+
+.manga-case-item.dragging .manga-cover {
+  outline: 2px solid var(--accent);
+}
+
+.manga-case-item img {
+  pointer-events: none;
+}
+
+.manga-case-title {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.8rem;
+}
+
+/* On a cover of any colour, so each brings its own dark ground, and is big enough for a thumb. */
+.manga-case-grip,
+.manga-case-out {
+  position: absolute;
+  top: 0;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  background: rgb(0 0 0 / 0.65);
+  color: #fff;
+  font-size: 16px;
+  line-height: 1;
+}
+
+/* Only this takes the finger from the page, which still scrolls from anywhere else on the cover. */
+.manga-case-grip {
+  left: 0;
+  border-radius: 6px 0 8px 0;
+  cursor: grab;
+  touch-action: none;
+}
+
+.manga-case-grip:disabled {
+  display: none;
+}
+
+.manga-case-out {
+  right: 0;
+  border-radius: 0 6px 0 8px;
+  cursor: pointer;
+}
+
+.manga-shelf-ask {
+  margin-top: 12px;
+}
+
+.manga-shelf-name {
+  margin-top: 8px;
+}
+
+.manga-shelf-preview {
+  margin-top: 12px;
+}
+
+.manga-shelf-preview > .meta,
+.manga-shelf-of {
+  margin: 0 0 8px;
+}
+
+.manga-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.manga-rules-match select,
+.manga-rule-range select,
+.manga-rule-head select {
+  width: auto;
+  max-width: 100%;
+}
+
+.manga-rule {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.manga-rule > .meta {
+  margin: 6px 0 0;
+}
+
+.manga-rule > input {
+  margin-top: 8px;
+}
+
+.manga-rule-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.manga-rule-head input,
+.manga-rule-range input {
+  width: 5.5rem;
+}
+
+.manga-rule-remove {
+  margin-left: auto;
+}
+
+.manga-rule-range {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 8px;
+}
+
+.manga-rule-range label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.manga-rule .count {
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Said, not offered: on this shelf because of the shelf's own filters. */
+.manga-shelf-chip.by-rule {
+  border-style: dashed;
+  cursor: default;
 }
 
 /* Manga's setup: the one thing to do, made unmissable. */
@@ -1507,6 +2087,24 @@ div.manga-chapter-row {
   font-size: 11px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.manga-lib-note {
+  position: absolute;
+  bottom: 6px;
+  left: 50%;
+  max-width: calc(100% - 12px);
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.78);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform: translateX(-50%);
   pointer-events: none;
 }
 
@@ -1810,12 +2408,41 @@ html:has(body > .manga-reader.no-scrollbar)::-webkit-scrollbar {
   min-height: 100vh;
   min-height: 100dvh;
   padding-top: env(safe-area-inset-top);
+  /*
+   * Nothing in the reader may make the page wider than the screen
+   * (2026-12-12). One row of buttons did, and a phone then lets the page be
+   * pushed sideways, which reads as a dark bar down the right of every page
+   * while the fixed bars stay put. `clip`, not `hidden`: it makes no scroll
+   * box, so the window still scrolls and nothing sticky changes.
+   */
+  overflow-x: clip;
 }
 
 /* Words, rather than pages, keep the page's margins — and clear the top bar. */
 .manga-reader > .banner,
 .manga-reader > .empty {
   margin: calc(var(--menu-top) * 2 + var(--menu-size) + 12px) var(--gap) 12px;
+}
+
+/*
+ * Scroll mode: the chapter starts where the top bar ends, so the bar that is
+ * up when a chapter opens covers none of the first page, and neither does the
+ * frosted band iOS 26 and later draw across the top of a Home Screen app
+ * (asked for 2026-11-30; see the notes). `--manga-bar` is the bar's height,
+ * measured by the reader (54px, more while a line shows under the number);
+ * the fallback is its usual height. Scrolled down, the bar goes back over the
+ * pages as before. Not in pages mode, where each page is centred on the
+ * screen. A class, not `:has()`, which WebKit is slow to re-check.
+ */
+.manga-reader:not(.pages-mode) {
+  padding-top: var(--manga-bar, calc(env(safe-area-inset-top) + var(--menu-top) * 2 + var(--menu-size) + 2px));
+}
+
+
+/* The padding above already clears the bar. */
+.manga-reader:not(.pages-mode) > .banner,
+.manga-reader:not(.pages-mode) > .empty {
+  margin-top: 12px;
 }
 
 /*
@@ -2066,6 +2693,20 @@ html:has(body > .manga-reader.no-scrollbar)::-webkit-scrollbar {
  */
 .manga-reader-end {
   padding: 16px var(--gap) calc(150px + env(safe-area-inset-bottom));
+}
+
+/*
+ * Next and the skip, side by side where they fit and stacked on the right
+ * where they do not (2026-12-12): three buttons that could not wrap were 448px
+ * at a phone's 375 whenever the skip showed, and the page was pushed sideways.
+ */
+.manga-reader-onward {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+  min-width: 0;
 }
 
 /* With the controls away: chapter, page and the time, small in the corner. */
@@ -2336,7 +2977,12 @@ html:has(body > .manga-reader.no-scrollbar)::-webkit-scrollbar {
   --peek: 26px;
   --fit: calc((100vh - 2 * var(--peek)) * var(--pages-zoom, 1));
   gap: 4px;
-  /* So the first page can sit in the middle too, rather than against the top. */
+  /*
+   * So the first page can sit in the middle too, rather than against the top.
+   * A short first page (a spread on a phone held upright) needs more than the
+   * peek: the reader sets it, half of what the first sheet leaves of the
+   * screen (`leadIn` in Reader.tsx, 2026-11-30).
+   */
   padding-top: var(--peek);
   /* A slide moves it by the fraction of a pixel scrolling cannot (`placeAt`): a layer of its own from the start, not made at every flick. */
   will-change: transform;
@@ -2599,13 +3245,24 @@ body.manga-drag-scrolling * {
 }
 
 /*
- * More's four sections (`More.tsx`). Narrower tabs, so all four fit a phone:
- * scrolled sideways, Sources sat past the edge where nobody would find it.
- * The count beside Follow is how many need a look.
+ * More's five sections (`More.tsx`). Narrower tabs, so all of them fit a
+ * phone: scrolled sideways, Sources sat past the edge where nobody would find
+ * it. Sharing made five (2026-11-29), 27px too wide at 375, hence the phone
+ * rule. The count beside Follow is how many need a look.
  */
 .manga-more .tabs .tab {
   font-size: 14px;
   padding: 10px 8px;
+}
+
+@media (max-width: 420px) {
+  .manga-more .tabs {
+    gap: 0;
+  }
+
+  .manga-more .tabs .tab {
+    padding: 10px 6px;
+  }
 }
 
 .manga-more-count {

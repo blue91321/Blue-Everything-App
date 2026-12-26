@@ -4,6 +4,7 @@ import { App } from './App';
 import { reloadOnStaleBuild } from './stale-build';
 import { watchForErrors } from './recent-errors';
 import { watchPresses } from './press-feedback';
+import { watchZoom } from './zoom';
 import './styles.css';
 
 // Before the first render, so a screen opened straight away is covered too.
@@ -12,6 +13,7 @@ reloadOnStaleBuild();
 watchForErrors();
 // A button that starts a request pulses until it is answered (`press-feedback.ts`).
 watchPresses();
+watchZoom();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

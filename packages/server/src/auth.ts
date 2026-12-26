@@ -12,6 +12,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { db } from './db/client.js';
 import { devices } from './db/schema.js';
 import { config, isGuest } from './config.js';
+import { noteAgent } from './agent-versions.js';
 
 /** The only routes an `instance` key opens: what one copy asks of the host. */
 export const INSTANCE_PREFIXES = ['/api/manga/host/', '/api/host/'];
@@ -216,6 +217,8 @@ export async function authenticate(request: FastifyRequest, reply: FastifyReply)
   request.deviceId = device.id;
   request.deviceKind = device.kind;
   request.isLocal = isTrustedLocal(request);
+  // Which machine runs which agent, for the download card and nothing else.
+  if (device.kind === 'windows-agent') noteAgent(request);
 
   // Fire-and-forget: a failed heartbeat write must never fail the request.
   db.update(devices)

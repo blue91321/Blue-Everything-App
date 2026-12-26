@@ -75,3 +75,10 @@ export const isGame = (exe: string): boolean => {
 };
 
 export const isLauncher = (exe: string): boolean => LAUNCHER_PROCESSES.has(exe.toLowerCase());
+
+/**
+ * May a process found some other way (by where it is installed, on Linux) be
+ * counted as a game? Yes unless detection is off or the Games screen has
+ * unticked that name: the same two switches `isGame` obeys, without the list.
+ */
+export const mayCountAsGame = (exe: string): boolean => detecting && !suppressed.has(exe.toLowerCase());

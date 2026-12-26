@@ -26,7 +26,9 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { db, tasks } from '@everything/server/module-api';
 import { addDays, endOfLocalDay, localDate, mayMoveDue, spacedFlightNumber } from './rules.js';
-import { tripSpan, type ChecklistItem, type Flight, type Settings, type Store, type TaskLink, type Trip } from './store.js';
+import { tripSpan, type ChecklistItem, type Flight, type Journey, type Settings, type Store, type TaskLink, type Trip } from './store.js';
+import { leaveTime, pickOf, type Option } from './journeys.js';
+import { isTimed } from './stops.js';
 
 const SOURCE = 'trips';
 /** Still to do. `done` and `dropped` are decisions, and a decision is not moved or deleted. */
@@ -56,8 +58,13 @@ interface Wanted {
   allDay: boolean;
 }
 
-function wantedFor(trip: Trip, settings: Settings, now: number): Wanted[] {
+/** Every task there should be for a trip, and whether each is wanted now. Exported for `trips-check`. */
+export function wantedFor(trip: Trip, settings: Settings, now: number): Wanted[] {
   const out: Wanted[] = [];
+  // A flight that a journey reminds you to leave for has that reminder instead,
+  // which knows how long getting there takes: one well-timed task, not two. Only
+  // once a way there has been found: until then the journey has nothing to say.
+  const coveredByJourney = new Set((trip.journeys ?? []).filter((j) => j.reminder && j.sections[0]?.flightId === null && firstWay(j) !== null).map((j) => j.sections[1]?.flightId ?? null));
   for (const f of trip.flights) {
     // A flight already gone has nothing left to remind you of.
     const ahead = f.departs > now;
@@ -73,7 +80,7 @@ function wantedFor(trip: Trip, settings: Settings, now: number): Wanted[] {
     const lead = isInternational(f) ? settings.leaveInternationalMinutes : settings.leaveDomesticMinutes;
     out.push({
       link: f.tasks.leave,
-      enabled: settings.leaveTask && ahead,
+      enabled: settings.leaveTask && ahead && !coveredByJourney.has(f.id),
       title: `Leave for ${f.from.iata} airport (${name})`,
       notes: flightNotes(f, trip),
       due: f.departs - lead * MINUTE,
@@ -82,7 +89,37 @@ function wantedFor(trip: Trip, settings: Settings, now: number): Wanted[] {
   }
   const { start } = tripSpan(trip, localDate);
   for (const item of trip.checklist) out.push(checklistWant(item, trip, start));
+  for (const j of trip.journeys ?? []) out.push(journeyWant(j, trip, now));
   return out;
+}
+
+/** The way picked for a journey's first stretch, or null when it is a flight or none has been found. */
+function firstWay(j: Journey): Option | null {
+  const first = j.sections[0];
+  return first && first.flightId === null ? pickOf(first.options, first.chosen, j.prefer) : null;
+}
+
+const HOW: Record<Option['mode'], string> = { drive: 'drive', walk: 'walk', transit: 'public transport', 'park-ride': 'park and ride' };
+
+/**
+ * "Leave for the museum (bus 15)" at the first stretch's departure, if a
+ * reminder was asked for and the journey has real times. When the first
+ * stretch ends at an airport for a flight, it is "Leave for DEN airport".
+ */
+function journeyWant(j: Journey, trip: Trip, now: number): Wanted {
+  const option = firstWay(j);
+  const ride = option?.legs.find((l) => l.line);
+  const how = option ? (ride?.line ? `${HOW[option.mode]}, ${ride.line}` : HOW[option.mode]) : '';
+  const due = option ? leaveTime(option) : null;
+  const target = j.sections[1]?.flightId ? j.stops[1] : j.stops.at(-1);
+  return {
+    link: j.task,
+    enabled: j.reminder && isTimed(j) && due !== null && due > now,
+    title: `Leave for ${target?.name ?? 'the next stop'}${how ? ` (${how})` : ''}`,
+    notes: `${trip.name} · ${j.stops.map((s) => s.name).join(' → ')}`,
+    due,
+    allDay: false,
+  };
 }
 
 function checklistWant(item: ChecklistItem, trip: Trip, start: string | null): Wanted {
@@ -147,8 +184,10 @@ export async function syncTasks(store: Store, now = Date.now()): Promise<boolean
 }
 
 /** Every task link a trip, a flight or an item holds. */
-export function linksOf(thing: Trip | Flight | ChecklistItem): TaskLink[] {
-  if ('flights' in thing) return [...thing.flights.flatMap(linksOf), ...thing.checklist.flatMap(linksOf)];
+export function linksOf(thing: Trip | Flight | ChecklistItem | Journey): TaskLink[] {
+  if ('flights' in thing) {
+    return [...thing.flights.flatMap(linksOf), ...thing.checklist.flatMap(linksOf), ...(thing.journeys ?? []).flatMap(linksOf)];
+  }
   if ('tasks' in thing) return [thing.tasks.checkIn, thing.tasks.leave];
   return [thing.task];
 }

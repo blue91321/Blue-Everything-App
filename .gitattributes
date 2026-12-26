@@ -21,3 +21,6 @@
 *.ps1 -text
 *.cmd -text
 *.bat -text
+
+# And a shell script is LF on every machine: `sh` cannot run one with CRLF.
+*.sh text eol=lf

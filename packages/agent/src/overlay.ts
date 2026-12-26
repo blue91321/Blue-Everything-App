@@ -547,6 +547,11 @@ export interface Overlay {
   /** Where to appear, and what face to wear. Applied on the next `show`. */
   configure(next: { placement?: OverlayPlacement; avatar?: Avatar }): void;
   readonly visible: boolean;
+  /**
+   * Whether anything shown would reach a screen. Absent means yes: a window this
+   * file made is drawn. Linux's notifications answer it (`overlay-linux.ts`).
+   */
+  available?(): boolean;
   destroy(): void;
 }
 

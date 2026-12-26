@@ -25,6 +25,20 @@
  *
  * Run after `node-runtime.ps1` has filled runtime/node, as the release
  * workflow does for the full zip.
+ *
+ * ### `--linux`: the same agent for Linux, as a .tar.gz (2026-11-29)
+ *
+ *   node scripts/package-desktop.mjs --linux
+ *
+ * `BlueEverything-Linux-<version>.tar.gz`, for a Steam Frame or any x64 or
+ * arm64 Linux. One archive for both, because nothing in it is built for a
+ * platform: no Node (`blue-everything.sh` fetches the right one on first run
+ * and checks it against nodejs.org's sums), no tsx and so no esbuild (plain
+ * Node runs the source through `scripts/ts-resolve.mjs`), and none of koffi
+ * or sherpa-onnx, which only the Windows-only parts load (`linux-check`
+ * proves the Linux path never imports them). Voice and blueprints are left
+ * out for the same reason. What is left is the agent, `shared`, the
+ * integrations half, and zod.
  */
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -39,23 +53,35 @@ if (tag && tag.replace(/^v/, '') !== version) {
   console.error(`tag ${tag} does not match package.json ${version} — bump every version before tagging`);
   process.exit(1);
 }
+const linux = process.argv.includes('--linux');
+// The app's own files staged and their imports looked at, with nothing zipped: part of `npm run checks`.
+const checking = process.argv.includes('--check');
 const node = join(root, 'runtime/node/node.exe');
-if (!existsSync(node)) {
+if (!linux && !checking && !existsSync(node)) {
   console.error('runtime/node is missing — run scripts/node-runtime.ps1 first');
   process.exit(1);
 }
 
 // Not `Blue-Everything-*`: an older update.ps1 takes the first zip with that name.
-const name = `BlueEverything-Desktop-${version}`;
+const name = linux ? `BlueEverything-Linux-${version}` : `BlueEverything-Desktop-${version}`;
+const archive = linux ? `${name}.tar.gz` : `${name}.zip`;
 const out = join(root, 'dist/release');
-const stage = join(out, name);
+const stage = join(out, checking ? `${name}-check` : name);
 rmSync(stage, { recursive: true, force: true });
-rmSync(join(out, `${name}.zip`), { force: true });
+if (!checking) rmSync(join(out, archive), { force: true });
 mkdirSync(stage, { recursive: true });
 
 /* ---- the app's own files: what git tracks, under these paths ---- */
 
-const wanted = [
+const wantedOnLinux = [
+  'packages/agent/',
+  'packages/shared/',
+  'packages/modules/integrations/agent/',
+  'packages/modules/integrations/package.json',
+  'scripts/ts-resolve.mjs',
+  'LICENSE',
+];
+const wanted = linux ? wantedOnLinux : [
   'packages/agent/',
   'packages/shared/',
   'packages/modules/voice/agent/',
@@ -66,8 +92,16 @@ const wanted = [
   // the one file of the screen's that has no imports.
   'packages/modules/blueprints/agent/',
   'packages/modules/blueprints/web/keys.ts',
+  'packages/modules/blueprints/web/letter-cover.ts',
+  'packages/modules/blueprints/web/letter-odds.ts',
+  'packages/modules/blueprints/web/letters.ts',
+  'packages/modules/blueprints/web/lists.ts',
+  'packages/modules/blueprints/web/maths.ts',
+  'packages/modules/blueprints/web/pictures.ts',
   'packages/modules/blueprints/web/sound-design.ts',
   'packages/modules/blueprints/web/speech.ts',
+  'packages/modules/blueprints/web/word-file.ts',
+  'packages/modules/blueprints/web/word-vectors.ts',
   'packages/modules/blueprints/package.json',
   'assets/everything.ico',
   'scripts/desktop.ps1',
@@ -92,9 +126,18 @@ for (const file of tracked) {
   mkdirSync(dirname(to), { recursive: true });
   cpSync(join(root, file), to);
 }
-cpSync(join(root, 'scripts', 'Blue Everything Desktop.cmd'), join(stage, 'Blue Everything Desktop.cmd'));
-// Its own name in the repo, beside the full app's Create Desktop Icon.cmd; the zip has only this one.
-cpSync(join(root, 'scripts', 'Create Desktop Icon (desktop app).cmd'), join(stage, 'Create Desktop Icon.cmd'));
+if (linux) {
+  // At the top, where it finds the folder as `here` (it also runs from scripts/ in the repo).
+  // With LF whatever this checkout has: the release is built on Windows, where git writes CRLF, and `sh` stops at the first one.
+  writeFileSync(
+    join(stage, 'blue-everything.sh'),
+    readFileSync(join(root, 'scripts', 'blue-everything-linux.sh'), 'utf8').replace(/\r\n/g, '\n')
+  );
+} else {
+  cpSync(join(root, 'scripts', 'Blue Everything Desktop.cmd'), join(stage, 'Blue Everything Desktop.cmd'));
+  // Its own name in the repo, beside the full app's Create Desktop Icon.cmd; the zip has only this one.
+  cpSync(join(root, 'scripts', 'Create Desktop Icon (desktop app).cmd'), join(stage, 'Create Desktop Icon.cmd'));
+}
 
 // The workspace's own manifest, cut to what a folder of it needs: the version.
 writeFileSync(
@@ -102,37 +145,70 @@ writeFileSync(
   JSON.stringify({ name: 'blue-everything-desktop', private: true, version, type: 'module', license: 'MIT' }, null, 2) + '\n'
 );
 
-writeFileSync(
-  join(stage, 'START HERE.txt'),
-  [
-    `Blue Everything Desktop ${version}`,
-    '',
-    'For a Windows PC that does not run Blue Everything itself: your copy is on',
-    'somebody else\'s PC, or this is your second PC. It adds what a web browser',
-    'cannot do: an icon in the tray, popups above games, noticing when a match',
-    'ends, and voice. The app itself opens in its own window as before.',
-    '',
-    '1. Unzip this folder anywhere (Windows 10 or 11, 64-bit).',
-    '2. Double-click "Blue Everything Desktop.cmd". "Create Desktop Icon.cmd" puts',
-    '   an icon for it on the Desktop and in the Start Menu.',
-    '3. In the app (on your phone, say), open Settings, then Devices, then',
-    '   Sign in another device. Type the address and the code it shows.',
-    '',
-    'It is optional: the app works in a browser and on a phone without it. It',
-    'runs in the background (an icon in the tray) only while you want popups',
-    'over games and voice; tick "Start when I sign in to Windows" to keep it on.',
-    'To sign in again: right-click the tray icon, Stop, then run',
-    'scripts\\desktop.ps1 -SignIn, or delete packages\\agent\\agent.config.json.',
-    '',
-  ].join('\r\n')
-);
+const linuxStartHere = [
+  `Blue Everything for Linux ${version} (experimental)`,
+  '',
+  'New, and not yet tried on a real Linux machine, so some of it may not work.',
+  '"sh blue-everything.sh doctor" says what it can and cannot do here.',
+  '',
+  'For a Linux machine (a Steam Frame, a Steam Deck, any x64 or arm64 Linux)',
+  'whose Blue Everything runs on another PC. It notices the games you play',
+  'here, so reminders wait for the end of a match, and shows them as desktop',
+  'notifications. The app itself is the web page, in a browser.',
+  '',
+  '1. Put Tailscale on this machine and sign in to the same tailnet as the PC.',
+  '2. Unpack this folder anywhere in your home folder, and open a terminal in it.',
+  '3. sh blue-everything.sh',
+  '   The first run downloads Node.js (about 30MB, checked against nodejs.org)',
+  '   and asks for the address and a code: in the app, Settings, then Devices,',
+  '   then Sign in another device.',
+  '4. sh blue-everything.sh autostart on   keeps it running, game mode too.',
+  '',
+  'sh blue-everything.sh status | stop | doctor | logs | sign-in',
+  '',
+  "Not on Linux yet: voice, blueprints' hotkeys and key presses, the tray icon.",
+  'In SteamOS game mode there is no notification service to draw a popup on,',
+  'so a reminder there waits for the right moment and then reaches the phone',
+  'or the PC instead.',
+  '',
+];
+if (linux) {
+  writeFileSync(join(stage, 'START HERE.txt'), linuxStartHere.join('\n'));
+} else {
+  writeFileSync(
+    join(stage, 'START HERE.txt'),
+    [
+      `Blue Everything Desktop ${version}`,
+      '',
+      'For a Windows PC that does not run Blue Everything itself: your copy is on',
+      'somebody else\'s PC, or this is your second PC. It adds what a web browser',
+      'cannot do: an icon in the tray, popups above games, noticing when a match',
+      'ends, and voice. The app itself opens in its own window as before.',
+      '',
+      '1. Unzip this folder anywhere (Windows 10 or 11, 64-bit).',
+      '2. Double-click "Blue Everything Desktop.cmd". "Create Desktop Icon.cmd" puts',
+      '   an icon for it on the Desktop and in the Start Menu.',
+      '3. In the app (on your phone, say), open Settings, then Devices, then',
+      '   Sign in another device. Type the address and the code it shows.',
+      '',
+      'It is optional: the app works in a browser and on a phone without it. It',
+      'runs in the background (an icon in the tray) only while you want popups',
+      'over games and voice; tick "Start when I sign in to Windows" to keep it on.',
+      'To sign in again: right-click the tray icon, Stop, then run',
+      'scripts\\desktop.ps1 -SignIn, or delete packages\\agent\\agent.config.json.',
+      '',
+    ].join('\r\n')
+  );
+}
 
 /* ---- Node, without the named copies (see package-release.mjs) ---- */
 
-cpSync(join(root, 'runtime/node'), join(stage, 'runtime/node'), {
-  recursive: true,
-  filter: (src) => !basename(src).startsWith('Blue Everything'),
-});
+if (!linux && !checking) {
+  cpSync(join(root, 'runtime/node'), join(stage, 'runtime/node'), {
+    recursive: true,
+    filter: (src) => !basename(src).startsWith('Blue Everything'),
+  });
+}
 
 /* ---- the libraries the agent uses, and theirs ---- */
 
@@ -159,12 +235,17 @@ function bring(dep, fromDir) {
   for (const next of depsOf(manifestOf(dir))) bring(next, dir);
 }
 
-const starts = [
-  ...depsOf(manifestOf(join(root, 'packages/agent'))),
-  // Run with `--import tsx`, so a dependency at runtime whatever package.json calls it.
-  'tsx',
-  ...depsOf(manifestOf(join(root, 'packages/shared'))),
-];
+const starts = checking
+  ? []
+  : linux
+  ? // koffi and sherpa-onnx are for the Windows-only parts, and plain Node replaces tsx.
+    depsOf(manifestOf(join(root, 'packages/shared')))
+  : [
+      ...depsOf(manifestOf(join(root, 'packages/agent'))),
+      // Run with `--import tsx`, so a dependency at runtime whatever package.json calls it.
+      'tsx',
+      ...depsOf(manifestOf(join(root, 'packages/shared'))),
+    ];
 for (const dep of starts) bring(dep, join(root, 'packages/agent'));
 
 for (const dir of copied) {
@@ -207,14 +288,26 @@ if (missing.length > 0) {
   process.exit(1);
 }
 
+if (checking) {
+  rmSync(stage, { recursive: true, force: true });
+  console.log(`${linux ? 'the Linux' : 'the Windows'} desktop download has every file it imports (${tracked.length})`);
+  process.exit(0);
+}
+
 /* ---- zipped the way package-release.mjs zips ---- */
 
-const zip = join(out, `${name}.zip`);
-execFileSync(
-  'powershell.exe',
-  ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'scripts/zip-folder.ps1'), '-Folder', stage, '-Zip', zip],
-  { stdio: 'inherit' }
-);
+const zip = join(out, archive);
+if (linux) {
+  // Windows' own tar.exe, by path: Git Bash's GNU tar reads `C:` as a host (scripts/CLAUDE.md, Releases).
+  const tar = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
+  execFileSync(tar, ['-czf', zip, '-C', out, name], { stdio: 'inherit' });
+} else {
+  execFileSync(
+    'powershell.exe',
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'scripts/zip-folder.ps1'), '-Folder', stage, '-Zip', zip],
+    { stdio: 'inherit' }
+  );
+}
 rmSync(stage, { recursive: true, force: true });
 
 const size = (statSync(zip).size / 1024 / 1024).toFixed(1);

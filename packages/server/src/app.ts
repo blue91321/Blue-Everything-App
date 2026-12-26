@@ -187,7 +187,13 @@ async function registerWebApp(app: FastifyInstance): Promise<void> {
     return;
   }
 
-  await app.register(fastifyStatic, { root: distPath });
+  /*
+   * `preCompressed`: the build writes a `.br` and a `.gz` beside each script
+   * and page (`web/scripts/precompress.mjs`), and the one the browser accepts
+   * is sent. Uncompressed, a phone over a Tailscale relay took about 95s to
+   * open after an update (2026-12-05).
+   */
+  await app.register(fastifyStatic, { root: distPath, preCompressed: true });
 
   // Single-page app: anything that isn't an API route or a real file is a
   // client-side route, so hand back the shell and let React sort it out.

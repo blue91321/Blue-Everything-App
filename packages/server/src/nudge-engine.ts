@@ -332,7 +332,13 @@ export async function resolveMoment(
 
 export async function collectDeliverable(
   report: AttentionReport,
-  deviceId: string | null
+  deviceId: string | null,
+  /**
+   * `toast: false`: the asking device cannot show a popup just now
+   * (`cannotShow`), so nothing may be handed to it; the phone leg still runs.
+   * Checked before anything is marked delivered, which is the point.
+   */
+  options: { toast?: boolean } = {}
 ): Promise<DeliveryResult> {
   const now = report.at ?? Date.now();
   const prefs = await getSettings();
@@ -362,6 +368,8 @@ export async function collectDeliverable(
     // on the next window, or as a toast the moment you sit back down.
     return { deliver: [], pushed: 0, channel: 'none', awayFromPc };
   }
+
+  if (!toPhone && options.toast === false) return { deliver: [], pushed: 0, channel: 'none', awayFromPc };
 
   /**
    * `minQuality` asks "how good a break is this?" — a question about the PC.

@@ -32,7 +32,7 @@
 type Tree =
   | { k: 'num'; v: number }
   | { k: 'letter'; name: string }
-  | { k: 'word'; name: string }
+  | { k: 'word'; name: string; or?: number }
   | { k: 'neg'; a: Tree }
   | { k: 'pct'; a: Tree }
   | { k: 'not'; a: Tree }
@@ -145,7 +145,7 @@ const KEYWORDS = new Set(['and', 'or', 'not', 'of']);
 type Token =
   | { t: 'num'; v: number; at: number }
   | { t: 'id'; v: string; at: number }
-  | { t: 'word'; v: string; at: number }
+  | { t: 'word'; v: string; or?: number; at: number }
   | { t: 'op'; v: string; at: number }
   | { t: 'end'; at: number };
 
@@ -167,9 +167,10 @@ function tokens(src: string): Token[] {
       continue;
     }
     if (c === '{') {
-      const word = /^\{\s*(\w{1,40})\s*\}/.exec(src.slice(i));
+      // `{splash|0}` is 0 where there is no splash.
+      const word = /^\{\s*(\w{1,40})\s*(?:\|\s*(-?(?:\d+\.?\d*|\.\d+))\s*)?\}/.exec(src.slice(i));
       if (!word) throw new MathError('A { needs a name and a }, like {score}.', i);
-      out.push({ t: 'word', v: word[1]!.toLowerCase(), at: i });
+      out.push({ t: 'word', v: word[1]!.toLowerCase(), ...(word[2] === undefined ? {} : { or: Number(word[2]) }), at: i });
       i += word[0].length;
       continue;
     }
@@ -346,7 +347,7 @@ class Parser {
     }
     if (t.t === 'word') {
       this.i += 1;
-      return { k: 'word', name: t.v };
+      return { k: 'word', name: t.v, ...(t.or === undefined ? {} : { or: t.or }) };
     }
     if (t.t === 'op' && t.v === '(') {
       this.i += 1;
@@ -474,8 +475,10 @@ function run(n: Tree, scope: Scope): number {
       if (v === undefined) throw new MathError(`Nothing is wired into ${n.name}: wire a number into it, or write a number instead.`);
       return v;
     }
-    case 'word':
-      return asNumber(scope.word(n.name), n.name);
+    case 'word': {
+      const value = scope.word(n.name);
+      return n.or !== undefined && (value === undefined || value === '') ? n.or : asNumber(value, n.name);
+    }
     case 'neg':
       return -run(n.a, scope);
     case 'pct':

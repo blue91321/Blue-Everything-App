@@ -29,7 +29,7 @@ import {
   seriesStatus,
   worthPolling,
 } from '../identity.js';
-import { alreadyRaised, clampReadAhead, cleanReleaseScope, inReleaseScope, isPutAway, MAX_READ_AHEAD, type ReadingPosition, type Store } from '../library.js';
+import { alreadyRaised, clampReadAhead, cleanOrder, cleanReleaseScope, cleanShelfShow, fillCase, followShelves, MAX_READ_AHEAD, type ReadingPosition, type Series, type Store } from '../library.js';
 import { KEEP_CHAPTERS, readAheadAt } from '../page-cache.js';
 import { beside, reachedTheEnd, skippedBetween, skipTarget } from '../../web/chapter-nav.js';
 import { BACK_SHARE, magnetTarget, reachFor } from '../../web/magnet.js';
@@ -45,6 +45,8 @@ import {
   profileChapters,
   judgePages,
   sourcesToSearch,
+  inLanguages,
+  chapterLanguage,
 } from '../sources.js';
 // A browser-half file with no imports, tested from here the way smoke tests
 // integrations/web/presence.ts.
@@ -55,7 +57,11 @@ import { BATCH, checkEvery, dueForCheck, pollable, RECENT_SLOTS, RETRY_SLOTS, se
 import { fromSuwayomiFilter, groupKey, groupMatches, isIndexSource, toSuwayomiChanges } from '../browse.js';
 import { thumbPath } from '../present.js';
 import { betterTitle, retitleFromSource, titleKey } from '../titles.js';
-import { goneFromSource, notAnswering, sorted, sourceHasNothing, SWITCH_AFTER_MS, switchDueAt } from '../../web/shelf.js';
+import { inReleaseScope, isPutAway, ratedToShare } from '../shelves.js';
+import { paceOf } from '../pace.js';
+import { cleanHome, defaultHome, heading, noteOf, onHome, type HomeRow } from '../../web/home-rows.js';
+import { inCaseOrder, askedAboutBy, blankRule, chaptersLeft, cleanRules, describeRules, FIELDS, isAway, matches, onShelf, shelfShows, wouldLoop, type Rule, type RuleRow, type RuleSet, type ShelfDef } from '../../web/rules.js';
+import { goneFromSource, notAnswering, scheduleOf, sorted, sourceHasNothing, SWITCH_AFTER_MS, switchDueAt } from '../../web/shelf.js';
 import { dueForSwitch, pickReplacement } from '../find-sources.js';
 import { isPrivateAddress } from '@everything/server/module-api';
 import { refusal, secretMatches } from '../flaresolverr.js';
@@ -704,6 +710,27 @@ check('null asks every source', sourcesToSearch(installed, null).searched.length
 // as every source lacking the series.
 check('an empty choice asks every source rather than none', sourcesToSearch(installed, []).searched.length === installed.length);
 
+/*
+ * A source serving every language (MangaDex (ALL)) says each chapter's
+ * language at the front of its group: only yours are listed and counted.
+ */
+const everyLanguageList = [
+  { number: 1, scanlator: '[en] Manga Weebs' },
+  { number: 1, scanlator: '[pt-br] ELYON' },
+  { number: 2, scanlator: '[es-la] Grupo' },
+  { number: 3, scanlator: '[fr] Équipe' },
+  { number: 4, scanlator: 'Asura Scans' },
+  { number: 5, scanlator: null },
+];
+const numbersIn = (langs: string[] | null) => inLanguages(everyLanguageList, langs).map((c) => c.number).join(',');
+check('a chapter in another language is left out', numbersIn(['en']) === '1,4,5', numbersIn(['en']));
+check('a chapter that does not say its language is kept', numbersIn(['fr']) === '3,4,5', numbersIn(['fr']));
+check("MangaDex's es-la is the chips' es-419", numbersIn(['es-419']) === '2,4,5', numbersIn(['es-419']));
+check('a language without a region takes every region of it', numbersIn(['pt']) === '1,4,5', numbersIn(['pt']));
+check('a regional code matches whatever its case', numbersIn(['pt-BR']) === '1,4,5', numbersIn(['pt-BR']));
+check('no languages chosen keeps every chapter', numbersIn([]) === '1,1,2,3,4,5' && numbersIn(null) === '1,1,2,3,4,5');
+check('only a code in brackets is a language', chapterLanguage({ scanlator: '[Team Nameless] Scans' }) === null);
+
 check('a code becomes its name', languageName('en') === 'English', languageName('en'));
 check('a regional code keeps its region', languageName('es-419').includes('Spanish'), languageName('es-419'));
 check('the non-languages read as what they are', languageName('localsourcelang') === 'Your own files');
@@ -782,6 +809,7 @@ const store: Store = {
   shelfSort: 'follow',
   shelfNewFirst: true,
   shelfFavFirst: false,
+  home: null,
   releaseNudges: true,
   releaseNudgesFor: null,
   autoUpdateExtensions: true,
@@ -789,6 +817,8 @@ const store: Store = {
   autoKeepFavourites: false,
   autoKeepMinRating: null,
   shareRatingsWithCopies: false,
+  shareHiddenRatings: false,
+  shareHiddenCollection: false,
   archiveQuality: 'original',
   browseSource: null,
   libraries: [],
@@ -848,18 +878,139 @@ check('nor the same chapter of another series', !alreadyRaised(store, 'stale', '
   check('hidden wins over a visible shelf it is also on', isPutAway(shelves, { libraries: ['b', 'a'] }));
   check('a series only on visible shelves is not', !isPutAway(shelves, { libraries: ['b'] }));
   check('nor one on no shelf at all', !isPutAway(shelves, {}));
+  const rated = [
+    { id: 'open', rating: 8, libraries: ['b'] },
+    { id: 'away', rating: 9, libraries: ['b', 'a'] },
+    { id: 'unrated', libraries: ['b'] },
+  ] as unknown as Series[];
+  const shares = (shareHiddenRatings: boolean) => ratedToShare({ ...shelves, links: [], series: rated, shareHiddenRatings }).map((s) => s.id).join();
+  check('ratings shared leave out a hidden shelf', shares(false) === 'open', shares(false));
+  check('  ...unless they are switched on', shares(true) === 'open,away', shares(true));
 
   // Which series a new chapter notifies about (More → New chapters).
-  check('no scope notifies for every series', inReleaseScope(null, {}));
-  check('favourites: a starred series notifies', inReleaseScope({ favourites: true, shelves: [] }, { favourite: true }));
-  check('favourites: an unstarred one does not', !inReleaseScope({ favourites: true, shelves: [] }, {}));
-  check('a chosen shelf notifies', inReleaseScope({ favourites: false, shelves: ['b'] }, { libraries: ['a', 'b'] }));
-  check('either is enough', inReleaseScope({ favourites: true, shelves: ['b'] }, { libraries: ['b'] }));
-  check('a series on no chosen shelf does not', !inReleaseScope({ favourites: false, shelves: ['b'] }, { libraries: ['a'] }));
+  check('no scope notifies for every series', inReleaseScope(null, {}, shelves));
+  check('favourites: a starred series notifies', inReleaseScope({ favourites: true, shelves: [] }, { favourite: true }, shelves));
+  check('favourites: an unstarred one does not', !inReleaseScope({ favourites: true, shelves: [] }, {}, shelves));
+  check('a chosen shelf notifies', inReleaseScope({ favourites: false, shelves: ['b'] }, { libraries: ['a', 'b'] }, shelves));
+  check('either is enough', inReleaseScope({ favourites: true, shelves: ['b'] }, { libraries: ['b'] }, shelves));
+  check('a series on no chosen shelf does not', !inReleaseScope({ favourites: false, shelves: ['b'] }, { libraries: ['a'] }, shelves));
   const libs = [{ id: 'a' }, { id: 'b' }];
   check('a scope with nothing chosen reads as every series', cleanReleaseScope({ favourites: false, shelves: [] }, libs) === null);
   check('a removed shelf is dropped from the scope', JSON.stringify(cleanReleaseScope({ favourites: true, shelves: ['b', 'gone', 'b'] }, libs)) === '{"favourites":true,"shelves":["b"]}');
+  check('the Dashboard card shows a shelf there is', cleanShelfShow(`shelf:${libs[0]!.id}`, libs) === `shelf:${libs[0]!.id}` && cleanShelfShow('favourites', []) === 'favourites');
+  check('  ...and not one that is gone, or nonsense', cleanShelfShow('shelf:gone', libs) === null && cleanShelfShow('shelf:', libs) === null && cleanShelfShow(undefined, libs) === null);
   check('nonsense reads as every series', cleanReleaseScope('all', libs) === null && cleanReleaseScope(null, libs) === null);
+}
+
+/* ------------------------------------------------------------------ */
+console.log('\nfilters, and shelves that fill themselves\n');
+
+{
+  const now = Date.UTC(2026, 11, 22, 12);
+  const day = 24 * 60 * 60_000;
+  const row = (over: Partial<RuleRow> = {}): RuleRow => ({ title: 'A', addedAt: now - 400 * day, error: null, source: { title: 'A', sourceName: 'MangaDex (EN)' }, latestNumber: 40, readUpTo: 30, lastReadAt: now - 5 * day, lastReleaseAt: now - 3 * day, updateGap: 7, updateDays: [3], status: 'ongoing', tags: ['Action', 'Fantasy'], ...over });
+  const one = (rule: Rule, r: RuleRow, shelves: ShelfDef[] = []) => matches(r, { match: 'all', rules: [rule] }, shelves, now);
+
+  check('at least so many chapters', one({ on: 'chapters', how: 'range', min: 40 }, row()) && !one({ on: 'chapters', how: 'range', min: 41 }, row()));
+  check('exactly so many', one({ on: 'chapters', how: 'range', min: 40, max: 40 }, row()) && !one({ on: 'chapters', how: 'range', min: 39, max: 39 }, row()));
+  check('a chapter count nobody knows passes no bound', !one({ on: 'chapters', how: 'range', max: 999 }, row({ latestNumber: null })));
+  check('chapters left counts from where you are', chaptersLeft(row()) === 10);
+  check('  ...every chapter when not started', chaptersLeft(row({ readUpTo: null })) === 40);
+  check('  ...none when caught up', chaptersLeft(row({ readUpTo: 40 })) === 0);
+  check('not started', one({ on: 'progress', how: 'any', list: ['unstarted'] }, row({ readUpTo: null })) && !one({ on: 'progress', how: 'any', list: ['unstarted'] }, row()));
+  check('partway into its first chapter is started', !one({ on: 'progress', how: 'any', list: ['unstarted'] }, row({ readUpTo: null, position: { chapter: 1 } })));
+  check('caught up', one({ on: 'progress', how: 'any', list: ['caught'] }, row({ readUpTo: 40 })));
+
+  check('any of some tags, whatever their case', one({ on: 'tags', how: 'any', list: ['romance', 'action'] }, row()));
+  check('all of some tags', one({ on: 'tags', how: 'all', list: ['Action', 'Fantasy'] }, row()) && !one({ on: 'tags', how: 'all', list: ['Action', 'Romance'] }, row()));
+  check('none of some tags', one({ on: 'tags', how: 'none', list: ['Romance'] }, row()) && !one({ on: 'tags', how: 'none', list: ['Romance', 'Action'] }, row()));
+
+  check('rated 8 or higher', one({ on: 'rating', how: 'range', min: 8 }, row({ rating: 8 })) && !one({ on: 'rating', how: 'range', min: 8 }, row({ rating: 7 })));
+  check('unrated is neither above nor below', !one({ on: 'rating', how: 'range', max: 10 }, row({ rating: null })));
+  check('has a rating, has none', one({ on: 'rating', how: 'set' }, row({ rating: 1 })) && one({ on: 'rating', how: 'unset' }, row()) && !one({ on: 'rating', how: 'unset' }, row({ rating: 1 })));
+
+  check('a source in either language is one choice', one({ on: 'sources', how: 'any', list: ['MangaDex'] }, row()) && one({ on: 'sources', how: 'any', list: ['MangaDex'] }, row({ source: { title: 'A', sourceName: 'MangaDex (ALL)' } })));
+  check('any of a group of sources', one({ on: 'sources', how: 'any', list: ['Asura Scans', 'MangaDex'] }, row()) && one({ on: 'sources', how: 'none', list: ['Asura Scans'] }, row()));
+  check('no source yet', one({ on: 'sources', how: 'any', list: [''] }, row({ source: null })));
+
+  check('read lately, and not', one({ on: 'lastRead', how: 'within', days: 7 }, row()) && !one({ on: 'lastRead', how: 'over', days: 7 }, row()));
+  check('never read is not read lately', one({ on: 'lastRead', how: 'over', days: 7 }, row({ lastReadAt: null })));
+  check('no release date is neither lately nor long ago', !one({ on: 'updated', how: 'over', days: 7 }, row({ lastReleaseAt: null })) && !one({ on: 'updated', how: 'within', days: 7 }, row({ lastReleaseAt: null })));
+
+  check('all of the rules, or any', (() => {
+    const rules: Rule[] = [{ on: 'favourite', how: 'yes' }, { on: 'tags', how: 'any', list: ['Action'] }];
+    return !matches(row(), { match: 'all', rules }, [], now) && matches(row(), { match: 'any', rules }, [], now);
+  })());
+  check('a rule still being filled in asks nothing', (Object.keys(FIELDS) as Array<keyof typeof FIELDS>).filter((f) => !['days', 'flag'].includes(FIELDS[f].kind)).every((f) => one(blankRule(f), row({ rating: null, title: '' }))));
+
+  // Schedules.
+  check('weekly', scheduleOf(row(), now) === 'weekly');
+  check('weekly until three years ago has stopped', scheduleOf(row({ lastReleaseAt: now - 1000 * day }), now) === 'stopped');
+  check('a slow one is not stopped for being quiet a while', scheduleOf(row({ updateGap: 63, lastReleaseAt: now - 150 * day }), now) === 'slow');
+  check('a finished one has stopped', scheduleOf(row({ status: 'completed' }), now) === 'stopped');
+  check('too few dates is not known', scheduleOf(row({ updateGap: null }), now) === 'unknown');
+  check('updates on Wednesdays', one({ on: 'weekday', how: 'any', list: ['3'] }, row()) && !one({ on: 'weekday', how: 'any', list: ['3'] }, row({ lastReleaseAt: now - 1000 * day })));
+  const weekly = Array.from({ length: 20 }, (_, i) => ({ number: i + 1, uploadedAt: Date.UTC(2026, 7, 5) + i * 7 * day }));
+  check('a pace from dates: every week, on a Wednesday', JSON.stringify(paceOf(weekly, now + 90 * day)) === '{"gap":7,"days":[3]}', JSON.stringify(paceOf(weekly, now + 90 * day)));
+  check('a hundred chapters put up in one day are one release', paceOf(Array.from({ length: 100 }, (_, i) => ({ number: i, uploadedAt: now })), now).gap === null);
+  check('another translation of an old chapter is not a release', paceOf([...weekly, { number: 3, uploadedAt: Date.UTC(2026, 11, 20) }], now + 90 * day).gap === 7);
+
+  // Shelves by rule, and what they do to each other.
+  const set = (...rules: Rule[]): RuleSet => ({ match: 'all', rules });
+  const shelves: ShelfDef[] = [
+    { id: 'hand', name: 'Hand' },
+    { id: 'gone', name: 'Dropped', hidden: true },
+    { id: 'action', name: 'Action', rules: set({ on: 'tags', how: 'any', list: ['Action'] }) },
+    { id: 'both', name: 'Both', rules: set({ on: 'shelves', how: 'all', list: ['hand', 'action'] }) },
+    { id: 'not', name: 'Not by hand', rules: set({ on: 'shelves', how: 'none', list: ['hand'] }) },
+    { id: 'empty', name: 'Broken', rules: { match: 'all', rules: [] } },
+  ];
+  const shelf = (id: string) => shelves.find((l) => l.id === id)!;
+  check('a shelf fills itself', onShelf(row(), 'action', shelves, now) && !onShelf(row({ tags: [] }), 'action', shelves, now));
+  check('on two other shelves, one by hand and one by rule', onShelf(row({ libraries: ['hand'] }), 'both', shelves, now) && !onShelf(row(), 'both', shelves, now));
+  check('on none of another shelf', onShelf(row(), 'not', shelves, now) && !onShelf(row({ libraries: ['hand'] }), 'not', shelves, now));
+  {
+    const shown = { id: 'case', name: 'Case', order: [] as string[] };
+    const books: Array<{ id: string; libraries?: string[] }> = [{ id: 'a' }, { id: 'b', libraries: ['hand'] }, { id: 'c' }, { id: 'd' }];
+    check('a display case takes series there are, each once', JSON.stringify(cleanOrder(['c', 'gone', 'a', 'c', 7], books)) === '["c","a"]' && cleanOrder('c', books) === null);
+    fillCase(shown, ['c', 'b'], books);
+    check('  ...and puts them on the shelf, beside their others', JSON.stringify(books.map((s) => s.libraries ?? [])) === '[[],["hand","case"],["case"],[]]');
+    check('  ...standing in its order', inCaseOrder(books.filter((s) => s.libraries?.includes('case')), shown.order).map((s) => s.id).join('') === 'cb');
+    books[0]!.libraries = ['case'];
+    followShelves([shown], books[0]!);
+    check('one put on from its own page stands last', shown.order.join('') === 'cba');
+    books[2]!.libraries = [];
+    followShelves([shown], books[2]!);
+    check('  ...and one taken off leaves its place', shown.order.join('') === 'ba');
+    fillCase(shown, ['a'], books);
+    check('taking one out leaves its other shelves', JSON.stringify(books[1]!.libraries) === '["hand"]' && shown.order.join('') === 'a');
+    check('one with no place yet stands last', inCaseOrder(books, ['d', 'b']).map((s) => s.id).join('') === 'dbac');
+  }
+  check('a shelf whose rules would not read holds nothing', !onShelf(row(), 'empty', shelves, now));
+  check('what is put away stays out of a shelf that fills itself', !shelfShows(row({ libraries: ['gone'] }), shelf('action'), shelves, now) && shelfShows(row(), shelf('action'), shelves, now));
+  check('  ...unless its rules ask for the hidden shelf', shelfShows(row({ libraries: ['gone'] }), { id: 'x', name: 'x', rules: set({ on: 'shelves', how: 'any', list: ['gone'] }) }, [...shelves, { id: 'x', name: 'x', rules: set({ on: 'shelves', how: 'any', list: ['gone'] }) }], now));
+  check('a hidden shelf that fills itself puts away what it holds', isAway(row(), [{ ...shelf('action'), hidden: true }], now) && !isAway(row({ tags: [] }), [{ ...shelf('action'), hidden: true }], now));
+  check('the server reads one the same way', isPutAway({ libraries: [{ id: 'a', name: 'a', hidden: true, rules: set({ on: 'favourite', how: 'yes' }) }], links: [] }, { id: 's', favourite: true, readChapters: [], readLog: [], source: null } as unknown as Series));
+  check('  ...and notifies by one', inReleaseScope({ favourites: false, shelves: ['a'] }, { id: 's', rating: 9, readChapters: [], readLog: [], source: null } as unknown as Series, { libraries: [{ id: 'a', name: 'a', rules: set({ on: 'rating', how: 'range', min: 8 }) }], links: [] }));
+  check('a shelf cannot ask about itself', wouldLoop('both', set({ on: 'shelves', how: 'any', list: ['both'] }), shelves));
+  check('  ...nor through another', wouldLoop('action', set({ on: 'shelves', how: 'none', list: ['both'] }), shelves) && !wouldLoop('both', shelf('both').rules, shelves));
+  check('a loop that got into the file ends', !onShelf(row(), 'p', [{ id: 'p', name: 'p', rules: set({ on: 'shelves', how: 'any', list: ['q'] }) }, { id: 'q', name: 'q', rules: set({ on: 'shelves', how: 'any', list: ['p'] }) }], now));
+  check('which shelves ask about one', askedAboutBy('hand', shelves).map((l) => l.id).join() === 'both,not');
+
+  // From outside.
+  check('nonsense is no rules', [null, 3, 'x', {}, { rules: 'x' }, { rules: [{ on: '__proto__', how: 'any' }, { on: 'tags', how: 'range' }, null] }].every((x) => cleanRules(x) === null));
+  check('only what a field understands is kept', JSON.stringify(cleanRules({ match: 'sideways', rules: [{ on: 'rating', how: 'range', min: -5, max: 99, extra: 1 }, { on: 'status', how: 'any', list: ['ongoing', 'exploded', 'ongoing'] }, { on: 'chapters', how: 'range', min: '20' }] })) === '{"match":"all","rules":[{"on":"rating","how":"range","min":1,"max":10},{"on":"status","how":"any","list":["ongoing"]}]}');
+  check('in words', describeRules(set({ on: 'chapters', how: 'range', min: 20 }, { on: 'tags', how: 'none', list: ['Romance'] }, { on: 'lastRead', how: 'over', days: 30 }), []) === 'Chapters in total: 20 or more · Tags: none of Romance · Last read: not in the last 30 days', describeRules(set({ on: 'chapters', how: 'range', min: 20 }, { on: 'tags', how: 'none', list: ['Romance'] }, { on: 'lastRead', how: 'over', days: 30 }), []));
+
+  // The orders that came with them.
+  const by = (key: Parameters<typeof sorted>[1], reverse: boolean, ...list: RuleRow[]) => sorted(list, key, false, false, 'read', reverse, now).map((x) => x.title).join('');
+  const long = row({ title: 'L', latestNumber: 200, updateGap: 30, lastReadAt: now - 90 * day });
+  const short = row({ title: 'S', latestNumber: 5, updateGap: 3, lastReadAt: now - day });
+  const none = row({ title: 'N', latestNumber: null, updateGap: null, lastReadAt: null });
+  check('most chapters', by('chapters', false, none, short, long) === 'LSN');
+  check('  ...reversed, with nothing to go by still last', by('chapters', true, none, long, short) === 'SLN');
+  check('updates most often', by('often', false, none, long, short) === 'SLN');
+  check('last read reversed is what you left longest ago', by('read', true, none, short, long) === 'LSN');
 }
 
 /* ------------------------------------------------------------------ */
@@ -2038,6 +2189,44 @@ console.log('\nthe sources that might have a series, and the copy that replaces 
   check('  ...the neighbours being the usual count either side, not the chapter itself', typicalPages([{ number: 102, pages: 21 }, { number: 103, pages: 20 }, { number: 104, pages: 4 }], 104) === 20.5);
   check("  ...with no neighbours to go by, every longer copy looks whole, so the series' own source still first", rankReplacements(copies, 4)[0]!.label === 'Atsumaru, Vortex');
   check('  ...and nothing longer means nothing to replace it with', rankReplacements([{ label: 'x', pages: 4, own: true }], 4).length === 0);
+}
+
+/* ---- Home: shelves stacked on one screen (`web/home-rows.ts`) ---- */
+{
+  const now = new Date(2026, 11, 22, 9).getTime();
+  const back = (days: number) => now - days * 86_400_000;
+  const shelves: ShelfDef[] = [
+    { id: 'hand', name: 'Hand' },
+    { id: 'case', name: 'Case', order: ['c', 'a'] },
+    { id: 'away', name: 'Away', hidden: true },
+  ];
+  const books = [
+    { id: 'a', title: 'A', addedAt: back(3), error: null, source: null, latestNumber: 10, readUpTo: 4, lastReadAt: back(1), lastReleaseAt: back(9), rating: 7, favourite: true, libraries: ['case', 'hand'] },
+    { id: 'b', title: 'B', addedAt: back(2), error: null, source: null, latestNumber: 50, readUpTo: 50, lastReadAt: now, lastReleaseAt: back(1), rating: null, libraries: ['hand'] },
+    { id: 'c', title: 'C', addedAt: back(1), error: null, source: null, latestNumber: 9, readUpTo: 1, lastReadAt: back(40), lastReleaseAt: back(2), rating: 9, libraries: ['case'] },
+    { id: 'd', title: 'D', addedAt: back(1), error: null, source: null, latestNumber: 9, readUpTo: 1, lastReadAt: now, lastReleaseAt: now, rating: 10, favourite: true, libraries: ['away'] },
+  ];
+  const ids = (show: HomeRow['show'], sort: HomeRow['sort'] = 'read') => onHome({ show, sort, grid: false }, books, shelves, now).map((s) => s.id).join('');
+  const shown = (rows: HomeRow[] | null) => rows?.map((r) => r.show).join();
+
+  check('Home comes with every shelf but the hidden ones', shown(defaultHome(shelves)) === 'new,recent,favourites,shelf:hand,shelf:case,all');
+  check('  ...a display case in its own order, and everything as a grid', defaultHome(shelves).map((r) => `${r.sort}${r.grid ? '+' : ''}`).join() === 'read,read,read,read,own,read+');
+  check('Home never changed is told from one emptied', cleanHome(undefined, shelves) === null && cleanHome({}, shelves) === null && cleanHome([], shelves)?.length === 0);
+  const messy = [{ show: 'all', sort: 'rating', grid: false }, { show: 'shelf:gone', sort: 'read', grid: false }, null, { show: 'all' }, { show: 'shelf:case', sort: 'toString' }, { show: 'shelf:hand', sort: 'own' }];
+  check('  ...and is kept in its order, less a removed shelf, nonsense and a second of the same', JSON.stringify(cleanHome(messy, shelves)) === '[{"show":"all","sort":"rating","grid":false},{"show":"shelf:case","sort":"own","grid":false},{"show":"shelf:hand","sort":"read","grid":false}]', JSON.stringify(cleanHome(messy, shelves)));
+  check('new chapters: newest first, none that is caught up or put away', ids('new') === 'ca');
+  check('recently read: latest first', ids('recent') === 'bac');
+  check('a hidden shelf stays out of favorites and everything', ids('favourites') === 'a' && ids('all', 'title') === 'abc');
+  check('  ...and shows when it is put on Home itself', ids('shelf:away') === 'd');
+  check('each row has its own order', ids('shelf:hand', 'chapters') === 'ba' && ids('shelf:hand', 'catchup') === 'ab' && ids('all', 'rating') === 'cab');
+  check('  ...a display case its own, until another is chosen', ids('shelf:case', 'own') === 'ca' && ids('shelf:case', 'title') === 'ac');
+  const under = [0, 1, 4, 8, 15, 27].map((d) => heading(back(d), now)).join();
+  check('covers stand under when it was', under === 'Today,Yesterday,This week,1 week ago,2 weeks ago,3 weeks ago', under);
+  check('  ...by the calendar, not by the hour', heading(new Date(2026, 11, 21, 23, 50).getTime(), new Date(2026, 11, 22, 0, 10).getTime()) === 'Yesterday');
+  check('  ...and by month further back, with the year once it is another', heading(back(40), now) === new Date(back(40)).toLocaleDateString(undefined, { month: 'long' }) && /2025/.test(heading(back(400), now)));
+  const says = (sort: HomeRow['sort'], i = 0) => noteOf({ show: 'all', sort, grid: true }, books[i]!, now);
+  check('a cover says what its shelf is sorted by', [says('read'), says('catchup'), says('catchup', 1), says('chapters'), says('rating'), says('rating', 1), says('updated'), says('added')].join() === 'Yesterday,6 to read,Caught up,10 chapters,★ 7,Not rated,9 days ago,3 days ago');
+  check('  ...and nothing when that is a title or an order of your own', says('title') === null && says('own') === null);
 }
 
 process.exit(failures === 0 ? 0 : 1);

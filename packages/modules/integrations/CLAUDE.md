@@ -1330,12 +1330,17 @@ route, every song and artist, on every change anywhere in the app.
 
 **Play lets the song on finish, always. There was a setting to cut it off,
 and it was removed:** nothing here can empty a queue, so it is all adding to
-one, and interrupting the song bought only a skip. **It is a workaround,
-because the API cannot empty a queue.** The song playing is started again as the only thing playing, with
-`position_ms` at the point it had reached, and the shuffle is queued behind it.
-What was coming next (the rest of an album or playlist) goes, the song carries
-on with at most a blip, and the session waits until the first of its own songs
-plays. Songs queued by hand in Spotify cannot be removed by any app, and stay.
+one, and interrupting the song bought only a skip. **With music on, Play only
+adds to the queue** (2026-12-03, asked for): the song playing is not touched,
+and the shuffle starts when it ends, since Spotify plays queued songs before
+the rest of an album or playlist. Until then it restarted the song on its own
+at the point it had reached (`position_ms`), to drop what the album had lined
+up after it, and that restart was audible. The album now waits underneath the
+shuffle and comes back after Stop; its upcoming songs are `foreign`, never
+adopted, because they play after the shuffle's, not before. The exception is
+a Play sent to a different device than the one playing (a Web Player while
+the desktop app's bug stands), which starts there as before. Songs queued by
+hand in Spotify cannot be removed by any app, and stay.
 
 **Waiting for Spotify to fix the desktop app** (`spotify-desktop-bug.ts`,
 rules in `desktop-bug-rules.ts`, a card under Shuffle on the Music tab). The

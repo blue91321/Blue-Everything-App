@@ -1,12 +1,15 @@
-import { desc, lt } from 'drizzle-orm';
+import { and, desc, inArray, lt, or, eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { attentionReportSchema, isAwayFromPc,
   ACCENT_HEX,
   type AccentColor,
   type AttentionReport,
+  type DeliverableNudge,
+  type NudgeQuality,
 } from '@everything/shared';
 import { db } from '../db/client.js';
-import { attentionSamples } from '../db/schema.js';
+import { attentionSamples, nudges } from '../db/schema.js';
+import { echoTo, noteReport, takeEchoes } from '../attention-devices.js';
 import { changes } from '../events.js';
 import { happenings } from '../happenings.js';
 import { agentCheckedIn } from '../agent-watch.js';
@@ -31,6 +34,9 @@ export const SAMPLE_HEARTBEAT_MS = 5 * 60_000;
 
 /** Sweeping on every report re-runs the same queries for nothing. */
 export const SWEEP_INTERVAL_MS = 30_000;
+
+/** What "away" is read as when you are present but no screen can show a popup: past the phone's threshold. */
+const UNREACHABLE_IDLE_MS = 24 * 60 * 60_000;
 
 /** How long attention history is kept before pruning. */
 export const SAMPLE_RETENTION_MS = 90 * 24 * 60 * 60_000;
@@ -130,6 +136,30 @@ export function phoneOnlyDelivery(): () => void {
  * column. Samples are coalesced anyway, so the stored log couldn't answer
  * "is it on right now" reliably.
  */
+/**
+ * Nudges handed to another device that this one should show too, as long as
+ * they are still the delivered nudge they were: one snoozed or dismissed on
+ * the Dashboard since is not put back on screen, nor acknowledged over the
+ * snooze when this agent says it showed it.
+ */
+async function echoedNudges(ids: string[]): Promise<DeliverableNudge[]> {
+  if (ids.length === 0) return [];
+  const rows = await db
+    .select()
+    .from(nudges)
+    .where(and(inArray(nudges.id, ids), or(eq(nudges.state, 'delivered'), eq(nudges.state, 'acknowledged'))));
+  return rows.map((n) => ({
+    id: n.id,
+    title: n.title,
+    body: n.body,
+    taskId: n.taskId,
+    habitId: n.habitId,
+    minQuality: n.minQuality as NudgeQuality,
+    escalated: Boolean(n.escalated),
+    accent: n.accent,
+  }));
+}
+
 let lastWindowsDnd = { value: false, at: 0 };
 
 /** False if the agent hasn't checked in recently — stale is not the same as off. */
@@ -163,7 +193,16 @@ export async function attentionRoutes(app: FastifyInstance): Promise<void> {
     // Off, nothing that names a window or a game is kept or acted on, whatever
     // the agent sent: it learns the switch from this answer, so its first report
     // after starting, or an older agent's every report, may still carry them.
-    const report = (await getSettings()).noticeActivity ? sent : withoutNames(sent);
+    const own = (await getSettings()).noticeActivity ? sent : withoutNames(sent);
+    /*
+     * This device's report, combined with every other device that is still
+     * reporting (`attention-devices.ts`): a game on the PC holds nudges while
+     * the headset sits idle, and the other way round. With one agent, `report`
+     * is `own`. Everything below judges the combined one, except what was
+     * running, which is recorded as each device saw it.
+     */
+    const device = request.deviceId ?? 'this-pc';
+    const { report, alsoPresent, reachable } = noteReport(device, own);
     const at = report.at ?? Date.now();
 
     lastWindowsDnd = { value: report.windowsDnd, at: Date.now() };
@@ -229,7 +268,18 @@ export async function attentionRoutes(app: FastifyInstance): Promise<void> {
       queueChanged = expired + queuedTasks + queuedHabits > 0;
     }
 
-    const result = await collectDeliverable(report, request.deviceId);
+    /*
+     * No device you are at can show a popup (a headset in SteamOS's game mode):
+     * judged as away, so a nudge goes to the phone. Not while a game runs,
+     * which holds nudges whatever the screens can do. And a device that cannot
+     * show one is never handed one (`toast: false`).
+     */
+    const forDelivery =
+      reachable || report.state === 'in-game' ? report : { ...report, idleMs: Math.max(report.idleMs, UNREACHABLE_IDLE_MS), audioPlaying: false };
+    const result = await collectDeliverable(forDelivery, request.deviceId, { toast: !own.cannotShow });
+    // Shown on the other devices you are at as well, each at its next report.
+    echoTo(alsoPresent, result.deliver.map((n) => n.id));
+    const echoed = (await echoedNudges(takeEchoes(device))).filter((n) => !result.deliver.some((d) => d.id === n.id));
     const prefs = await getSettings();
 
     /*
@@ -246,12 +296,12 @@ export async function attentionRoutes(app: FastifyInstance): Promise<void> {
      * about.
      */
     await recordSeen([
-      ...report.liveGames.map((exe) => ({
+      ...own.liveGames.map((exe) => ({
         exe,
         source: 'seen' as const,
         isGame: true,
-        path: report.gamePaths[exe],
-        url: report.gameUrls?.[exe],
+        path: own.gamePaths[exe],
+        url: own.gameUrls?.[exe],
       })),
       /*
        * The shell never becomes a row, checked here as well as in the agent.
@@ -261,12 +311,12 @@ export async function attentionRoutes(app: FastifyInstance): Promise<void> {
        * while both are right, which is the arrangement the zip reader's path
        * guard already uses.
        */
-      ...(report.fullscreenApp &&
-      !report.liveGames.includes(report.fullscreenApp) &&
-      !looksLikeSystemApp(report.gamePaths[report.fullscreenApp] ?? '')
+      ...(own.fullscreenApp &&
+      !own.liveGames.includes(own.fullscreenApp) &&
+      !looksLikeSystemApp(own.gamePaths[own.fullscreenApp] ?? '')
         ? [
             {
-              exe: report.fullscreenApp,
+              exe: own.fullscreenApp,
               source: 'fullscreen' as const,
               /*
                * Covering the screen gets it *listed*; the path is what switches
@@ -275,9 +325,9 @@ export async function attentionRoutes(app: FastifyInstance): Promise<void> {
                * living under `steamapps/common` is a game whatever shape its
                * window is, and making you tick that would be busywork.
                */
-              isGame: looksLikeGameInstall(report.gamePaths[report.fullscreenApp] ?? ''),
-              path: report.gamePaths[report.fullscreenApp],
-              url: report.gameUrls?.[report.fullscreenApp],
+              isGame: looksLikeGameInstall(own.gamePaths[own.fullscreenApp] ?? ''),
+              path: own.gamePaths[own.fullscreenApp],
+              url: own.gameUrls?.[own.fullscreenApp],
             },
           ]
         : []),
@@ -296,7 +346,7 @@ export async function attentionRoutes(app: FastifyInstance): Promise<void> {
        * a screen while the engine had already decided it was interruptible.
        */
       moment: await resolveMoment(report, prefs),
-      deliver: result.deliver,
+      deliver: [...echoed, ...result.deliver],
       pushed: result.pushed,
       awayFromPc: result.awayFromPc,
       /*

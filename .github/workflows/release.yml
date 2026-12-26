@@ -59,11 +59,17 @@ jobs:
       - name: Package the desktop client
         run: node scripts/package-desktop.mjs
 
+      # The same agent for Linux (a Steam Frame, a Deck, any x64 or arm64 Linux).
+      - name: Package the Linux desktop client
+        run: node scripts/package-desktop.mjs --linux
+
       - name: Keep as an artifact
         uses: actions/upload-artifact@v7
         with:
           name: blue-everything
-          path: dist/release/*.zip
+          path: |
+            dist/release/*.zip
+            dist/release/*.tar.gz
 
       # The version's own section of CHANGELOG.md becomes the release notes.
       - name: Publish the release
@@ -85,7 +91,9 @@ jobs:
           **Updating:** double-click `Update Blue Everything.cmd`, or Settings → Packages → Check for updates. Your data is backed up to `backups\` first and is never replaced.
 
           **Blue Everything Desktop** (`BlueEverything-Desktop-*.zip`) is for a Windows PC whose Blue Everything runs somewhere else: a friend's copy on your PC, or your second PC. It adds the tray icon, popups above games, noticing when a match ends, and voice. Unzip it, double-click `Blue Everything Desktop.cmd`, and type the address and code from Settings → Devices → Sign in another device.
+
+          **Blue Everything for Linux, experimental** (`BlueEverything-Linux-*.tar.gz`): new, and not yet tried on a real Linux machine, so some of it may not work. It is the same for a Linux machine, a Steam Frame or Deck included (x64 or arm64): it notices the games played there, so reminders wait for the end of a match, and shows them as desktop notifications. Unpack it, run `sh blue-everything.sh` in a terminal, and sign in with a code the same way. Voice, the tray icon and blueprints' key presses are Windows-only for now.
           EOF
-          sha256sum dist/release/*.zip | sed 's#dist/release/##' > dist/release/SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" dist/release/*.zip dist/release/SHA256SUMS.txt \
+          sha256sum dist/release/*.zip dist/release/*.tar.gz | sed 's#dist/release/##' > dist/release/SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" dist/release/*.zip dist/release/*.tar.gz dist/release/SHA256SUMS.txt \
             --title "Blue Everything $version" --notes-file notes.md

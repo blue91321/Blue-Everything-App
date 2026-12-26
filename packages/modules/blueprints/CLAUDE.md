@@ -228,6 +228,12 @@ rule became "fifty boxes with no pause"**: it was fifty steps a run, which a
 repeat of fifty goes would hit by doing exactly what it was asked. A Wait or a
 repeat's gap starts the count again, so a loop with a pause in it now runs until
 stopped, which is what "nudge, wait, check again" wants.
+**And then two hundred** (2026-12-18): Towers of Babble's quest path, a box per
+step from a refresh through reading the quests to a reroll for each, went 52
+boxes straight through and was stopped as "a loop". The limit is now as many
+boxes as a blueprint holds (`LIMITS.steps` = `LIMITS.nodes`), since a path
+longer than that without a pause must have gone round one twice; a loop with no
+pause still stops, a few milliseconds later. `blueprints-check` holds both.
 
 **Found while testing, and older than this**: *Write in a note* appended a
 line by saving the body alone, and `saveNote` takes a missing title from the
@@ -970,3 +976,531 @@ need the agent and a game, and the time-of-day timer firing at its minute.
 *Every so often* was run for real: counted from switching on at one minute with
 the first run straight away, it ran at 0.0s and 60.0s.
 
+### Pictures of windows (2026-12-16)
+
+Asked for from a video of a browser extension (github.com/arin-s/idleon-wisdom-helper,
+MIT; the idea was taken, not the code) for the card-matching game in IdleOn,
+which works only on the web version: a picture at the start of a round, and
+one key that keeps whatever differs from it, so a card that has turned back
+over still shows. Blake wanted it doable in Blueprints, with whatever boxes
+that took.
+
+**The boxes are general, on Blake's word the same day** ("add general features
+to go into making this possible, not a specialized block for this purpose
+only"). The first version was three boxes that fitted together one way (*Start
+remembering a window*, *Remember what changed*, *Stop remembering*) and a
+template. Now five, with pictures kept by name as variables are: *Take a
+picture*, *Keep the difference* (gives `{different}`), *Do pictures
+differ?*, *Show a picture*, *Forget a picture*. No template either: the
+blueprint made from them is in his own list. **A new box is a piece that other
+blueprints can use; what one blueprint wants is wired out of pieces.**
+
+- **The agent takes the picture** (`agent/pictures.ts`): `PrintWindow` with
+  `PW_RENDERFULLCONTENT` (without it a game drawn by the graphics card comes
+  back black), which gives that one window's picture even when covered, so
+  what is drawn over it is never in it. 18 to 26ms on IdleOn at 3440x1392,
+  about 6ms more to compare. About 19MB each at that size, eight at most.
+- **What differs** is in `web/pictures.ts`, with no imports: a pixel counts
+  when red, green or blue moved by more than 24 (`TOLERANCE`). Where two are
+  the same, the gathered picture is left alone, which is what lets it gather.
+- **"How it normally looks"** (`watchNormal`) is the answer to the first real
+  round, reported as "it forgets what cards were flipped over previously
+  whenever I press Alt+W". The log had 10 to 14% kept a press where two cards
+  are 1 to 2%: Alt+Q had been pressed before the cards were dealt, so every
+  card's *back* differed from the start and was drawn over the faces. A
+  picture taken this way is looked at five times a second, only with its window
+  in front, until it is known to be right: retaken if a lot changes before it is first
+  compared (2.5% of the window), or if something changes and goes back to what
+  is not the picture. Going back to the picture proves it right and the looking
+  stops. Judged in 16px blocks, so a timer bar proves nothing.
+- **Shown with a layered window** (`UpdateLayeredWindow`), see-through,
+  click-through, never focused, hidden whenever another window is in front. It
+  follows its picture: what is kept later appears by itself.
+- **Or in a box to move and resize** (later the same day, asked for "instead of
+  the things like small, top left", with "make sure it's on top instead of
+  getting behind the window when I click on IdleOn"). The four corners went, and
+  one saved is read as the box (`upgradeFields`). Drag it anywhere, another
+  screen included; sides and corners resize it and it keeps its shape
+  (`gripAt`, `draggedBox`, asserted). **It takes clicks and never becomes the
+  window in front** (`WM_MOUSEACTIVATE` answered `MA_NOACTIVATE`), or the game
+  would lose the keyboard and the box, which is hidden while the game is not in front,
+  would hide itself on the first press. **Every look puts it back above its
+  window if that got over it** (`buried`): being topmost is enough for IdleOn,
+  and not for a game that is topmost too and comes up on a click. A move
+  without the button down ends the drag, since a press is heard up to 60ms late
+  and the letting go may have been missed. Where it is left is a share of the
+  game's window, kept by the picture's name in `data/blueprints-places.json`;
+  off every screen, it starts in its first place again.
+- **The box can be placed before a game** (*Show the box on my PC*, under the
+  box, asked for "so I can pre position it"; `POST /api/blueprints/picture-box`,
+  `placeBox`). It is up whatever is in front, until *Done*, leaving the
+  blueprint, or five minutes untouched. What it will show is worked back to the
+  *Take a picture* it comes from (`takenBy`), so it is the game as it looks now,
+  in its shape and by its window; with the game not open, or looking switched
+  off, a plain panel placed as if the game filled the main screen. That is a
+  stand-in, never a picture: the other boxes say there is none yet, and the
+  first real one takes its place where it is.
+- **It obeys `noticeActivity`**: off, the boxes refuse and say where the switch
+  is, and pictures already taken are let go of at once (from the settings
+  change: the `attention` happening is said only when something moved).
+- **Let go of** by *Forget a picture*, when their window closes, when the
+  blueprint that took them is switched off or deleted (its run is long over by
+  then, so the server keeps whose each is, `pictureOf`), after half an hour
+  unused, and as the agent stops. Never written or sent; the server hears a
+  percentage.
+- **Only black counts as a window refusing its picture** (`isBlank`). It was any
+  one colour, which refused a plain part of a window; found on the test window.
+
+**The IdleOn blueprint listens only while IdleOn is open**, and acts only with
+it in front. Its three combinations are registered, so meanwhile no other
+program gets them either; Alt, Q, W and E on their own are untouched. The game
+has to be on the games list to count as open, and an idle game is likely not on
+it (a maximised window is not fullscreen): it is added by name in Settings →
+Games, with *Interrupt me during this one* at Yes, or it holds every nudge for
+as long as it is open.
+
+Verified by replaying a recorded round of the real game (47 changes, its own
+card faces) from a start with no cards on the table: the old rule kept 12.3% a
+press, as reported, and lost the faces; this kept every face shown at a press,
+with the deal seen, with it missed, and from a right start. Drawing, see-through,
+the box, click-through and hiding were checked on a window made for it, the box
+by presses posted to it: moved, resized, covered by its window and back on top,
+shown again and after being forgotten in the place it was left, with whatever
+was in front still in front.
+**Not verified**: a game in exclusive fullscreen (nothing can be drawn over
+one), a screen scaled past 100%, and a real
+mouse on the box.
+
+### Reading text, and lists (2026-12-16)
+
+Asked for as "a block that reads text on screen with outputs an array with text
+content, location on screen, and text color. That and ways to use/decipher
+arrays", ahead of a blueprint for Towers of Babble that says what words the
+rack can make. **Box packs to show or hide in the Add a box menu were said to
+be for later**, and so is that blueprint.
+
+- **A list is kept by name, as variables and pictures are** (`lists` in the
+  server half, `web/lists.ts` for what is done to one), not carried on a wire:
+  a fourth kind of wire would have needed every list box to be one thing after
+  another anyway. An item is its text and, when read off a screen, its place and
+  size in percent of the window and its color. Percent, so a filter still holds
+  when the window is another size. `{item}`, `{item_x}`, `{item_color_name}`
+  and the rest are one item in words.
+- **In memory only**, since a list is whatever a screen said. Reading obeys
+  `noticeActivity` as pictures do, and switching it off forgets every list with
+  a place in it. A **Test** reads nothing: it goes by what is in the list now,
+  and changes a copy.
+- **For each** runs on the walk like Repeat: an inner one hands the outer its
+  `{item}` back, going through a long list is not "a loop with no pause", and
+  one wired back into itself still is (`loops.ts` says it above the board).
+- **The reader is Windows' own** (`Windows.Media.Ocr`), in a PowerShell child
+  given pixels on stdin (`agent/read-text.ps1`), so nothing is installed or
+  downloaded. About a second the first time, then about 100ms a window; let go
+  of after three minutes unused, and it ends when the agent does.
+- **It finds nothing at all for letters on their own**, which a rack is. So
+  *letter* mode finds the shapes itself (`web/letters.ts`), writes each one out
+  over and over on a line of its own in six layouts, and the readings vote.
+  Measured on made-up tiles, ten fonts at three sizes: 98% of letters and of
+  numbers, the misses mostly under 14 pixels tall or very heavy type. The holes
+  in letters are found too and settled by which was read better: taking them
+  out sooner looked tidier and lost 85 letters of 1,560.
+- The answer comes back on `POST /api/blueprints/read`, as a question's does,
+  since the agent's next ask may sit for twenty seconds.
+
+Verified with the real agent half against a window made for it: ten tiles read
+in order, the little numbers in their corners filtered out by height, the red
+word picked out by color. `smoke` drives the server's half by hand.
+**Not verified**: the real Towers of Babble rack. A pixel font (IdleOn's)
+reads poorly in word mode.
+
+#### Words from letters, details, and writing on the screen (2026-12-16)
+
+For Towers of Babble, whose rack *Read text* reads whole. Its file says what
+every word does (`StreamingAssets/units.json`, 195,000 words), so the pieces
+had to carry that along, and none of them knows the game:
+
+- **Find words** (`find-words`): letters in, a list out. The file is read by
+  `web/word-file.ts`: JSON with a list of things that have a word in them,
+  wherever in it that is, or a word a line. What a thing says is laid flat
+  (`flat`), so `{stat: "range", op: "add", value: 7}` is `range_add: 7`.
+- **The file is read in a process of its own** (`agent/word-child.mjs`),
+  ended after five minutes unused. A thread was tried first and gave back 70MB
+  of 390; a process gives back all. 1.2s to read 33MB, then milliseconds;
+  142MB while it is kept. **A task spread into a message brings its own `id`**:
+  put the one it is answered by last, or the answer is nobody's.
+- **An item has `info`** (details by name, `{item_damage}`) **and a `note`**:
+  what is out of the ordinary, leaving out what most words say (`usualOf`), so
+  it reads "tower, damage 26.3, range 9.2" and not nine numbers. Filter and Sort
+  go by a detail or a sum of them (`detailOf`). *Best by* takes several with `;`
+  between: a word goes by the first it has, those with an earlier one are before
+  those with only a later (a tower's range and what a modifier adds to one are not
+  the same sort of number), and those with none are last. It left those out at
+  first, which emptied the list once it could be filtered. *Only where* … *says*
+  filters before *Only the best* counts, which a Filter box after it cannot.
+- **Write a picture** (`picture-write`) makes words a picture, so *Show a
+  picture*'s box, its placing and its staying on top are all used as they were.
+  It is drawn again at the size of its box, so it stays sharp. A line starting
+  with # is a heading and " | " starts a column.
+- **A written picture can have buttons** (the same day, asked for as "buttons I
+  can press to change sorting instead of keybinds"): *Buttons above it* on
+  Write a picture, one a line, and *Lit button*; *When I press a button in a box*
+  (`on-picture-button`) hears them, giving `{button}` and `{button_number}`, so
+  one box can set a variable for a whole row of them. The agent says which was
+  pressed (`POST /api/blueprints/pressed`) and knows nothing of what it does.
+  They are above the words so they stay put while the list under them grows.
+  A press that goes under 5 pixels is a press and further is a drag, so a box
+  that is all buttons can still be moved. Where they are is kept in shares of
+  the picture (`Chip`), measured once, so a resized box wraps them the same.
+  Pressed again while going starts over. The box is *idle* until its picture is showing.
+- **A title, corner buttons, a second row, and lines that carry on** (the same day:
+  "like an x button and a refresh button in the top right like it's a window", a
+  filter, "more room for the text descriptions"). Corner names worth a sign are
+  drawn as one (`CORNER_SIGNS`). Each row counts its buttons from 1 and the press
+  says its `row`. `layOut` works out where everything goes once, for letters 1
+  tall, so a resized box never wraps anew; `writeOut` only draws it. A change to
+  something else reads as one (`range_add` 7 is "+7 range").
+- **Best letters to keep** (`letters-keep`, asked for as "the most optimal
+  rerolls"; `web/letter-odds.ts`). Dealt, not worked out: every way to keep some
+  of up to 11 letters, or for more what nearly made words want kept, is dealt a
+  few hands, the better ones more, and the last twenty thousands from a fresh
+  start, or the luckiest would look the best. Every way has the same luck, and
+  the seed is the hand, so the same rack gets the same advice. **A hand's best
+  word is looked up by its letters** (each set of the different ones, a table of
+  which words have just those): going through the words, best first, took 10 to
+  18 seconds for a poor hand and this takes one to three. It is the finder's
+  task with `keep` on it, so *Best by* and *Only where* mean the same. With
+  several *Best by*, an average is of the first that any word has.
+  **It goes by the best single word**, not the several a hand may be spent on.
+  How Towers of Babble deals (read from its code, not guessed): Scrabble's
+  counts; the chance of a vowel is 40% plus 35% of how far the hand is under
+  40%, kept to 30 to 70%; letters put in the word are kept by a reroll and
+  counted in that share. That is typed in his blueprint and not in the box.
+- **Use up the letters** (`letters-use`, asked for as "a button I can press to make a
+  guide to full clear my board"; `web/letter-cover.ts`). Towers of Babble calls it a Rack
+  Clear: the rack empty after a word, which pays 10 wood, 10 ore and 5 crystal, the
+  word bar's letters counting as still had. The order of the words does not matter.
+  Worked out, not dealt: the best of what is left after a word is kept by which letters
+  those are, as counts packed into two numbers, so 16 letters take about 0.1s and 24 of
+  them seconds (20 all different, 14s, is the worst found). Fewest left over first,
+  then the highest total. Two words that both have the rarest letter can be taken either
+  way round, so a way is compared with those already kept. Checked against trying
+  everything on 60 small hands. It keeps two lists, the words of the best way with their
+  details and the ways, and is the finder's task with `cover` on it.
+- **What to keep so they can all be used** (*To get: words that use every letter* on
+  Best letters to keep, `aim`, asked for as "the best reroll possible to make sure I full
+  clear"). The same dealing, with a hand worth 1 or 0 (`uses` on `keeping`, the task's
+  `clear`), so the average is the chance. Whether a hand can be used up is asked tens of
+  thousands of times, which `covering` is far too slow for: `clearer` stops at the first
+  way, looks at every pair of words before any three, and keeps what it has worked out of
+  a rest for the next hand (about 2µs for 8 letters, 40 for 16; it agreed with `covering`
+  on 400 hands). A large hand also tries swapping every one, two and three letters. It is
+  for one swap, the next one: a second in the same round costs ore in that game. About 3
+  in 10 hands of 7 cannot be cleared, and 1 in 16 of 16.
+- **Quests** (2026-12-18, asked for as "do the quests in the sorting too like you did full
+  clear"). Towers of Babble's quests were read from its code (`Sim.Quests`: `Title`, `Tooltip`,
+  `OnWordFormed`): 34 kinds, of which about twenty are about a word's spelling. What each needs is
+  wired in his blueprint, and three general pieces made that possible:
+  **a word's spelling is a detail of any list** (`spelling` in `lists.ts`: `vowels`,
+  `consonants` without y, `letter_e`, `most_repeated`, `repeated_letters`, `same_ends`,
+  `palindrome`; worked out only when a sum names one, and a detail the file has by that name wins),
+  **`==` in a filter is says exactly**, **Look it up takes patterns** (`*`, `#`, `$1`; the first
+  line that fits), and **`within` on the word boxes** keeps only the words also in another file,
+  with the first file's details (cursed words and the mystery word's candidates are in the game's
+  own lists, and in `units.json` too). The quest names are read off the screen as lines
+  (*Read text*, ordinary writing since 2026-12-18: *small*, which reads it twice as large, took
+  800ms where this takes 20 and read the same on a screenshot; the left 30% and from 3% to 50% down; it was 16%, which at another
+  window shape cut off the major quest and the line under it), kept only when written on
+  white (the panel; the map's building names are on green) and not in black (the *Major quest*
+  heading). On a screenshot of the real game at 2560 wide every name came out right but a 5, read
+  as S, and "LETTER" was once "LEITER", so the patterns are loose (`use * *s`, `*triple*word*`,
+  `*8*r word`, which "8+ letter meta word" does not fit) and the picture lists what was not matched.
+  The filter rows work on quests too (wired, with `babble_quests` remembering the view): a quest
+  with more words than are shown is filtered, and one the filters would empty shows them all and
+  says so. A quest nothing on the rack fits gets a reroll: *Best letters to keep* with that
+  quest's needs and every fitting word worth 1 (`by: 1`), so its average is the chance of having
+  one after the reroll. **The quests show first** and the rerolls follow: a first pass writes
+  "Reroll: working it out…" under each and shows the box, then the loop goes round once more
+  (`babble_qpass` 2, after a 1 ms Wait) and works them out, about a second each, which had held
+  the box back. From 3% down the level's own panel is read too (on white like the quests), so lines
+  with "difficult", "mods" or "wave" in them, and a map label starting with a bullet, are dropped.
+  **"12+" is beyond Windows' reader at that size** (tried on a screenshot: "124", or gone), so
+  `*a *r word` is the 12+ quest and `*an *r word` the 8+: the game only ever writes "A 12+" and
+  "AN 8+".
+  **The rack is read from 15% to 90% across**: at 16:9 it runs to 81%, and the 80% it stopped at
+  lost the last tile. **Not verified on the game itself**, only on screenshots of it; the panel
+  hides itself during a wave.
+  **Three quests about the board are words too** (2026-12-19), and had been listed as not about
+  spelling: *3 of a kind* is the same tower or harvester word standing three times at once (the
+  easiest to spell again first), *Fully modded* is 4 buildings with 2 modifiers each (the best
+  modifiers the rack makes), and the 8+ meta word is any word of 8 or more, not from the rack, so
+  its letters are looked up as empty and its `shape` as `*`. Read off the screen they come as
+  "3 CF A KIND" and "AN LETTER META WORD", which the patterns allow. The meta box is in
+  his blueprint since the same day, and its typing box has been used in the game.
+  **Meta words are a tab beside quests** (later that day, asked for so it "can inherit the
+  filters"), having been a box of their own: `babble_quests` is 2 for it, the run works out the
+  kinds, filters and order as for any list and parts from it just before *Find words*, then goes
+  by the first filter's sum as a reroll does. *type letters* asks for the shape, a `+` at
+  either end (he typed one, and the shape ignored it) is looked up into the shapes with 0 to 3 more
+  `?` there, since `*` put 15-letter words first; none typed yet is any word. A shape can hold 64
+  with commas now, not 20, as a `+` at both ends is 16.
+  **And one can be locked** (the same day, "so I can focus on filling out the meta word and let me
+  check off completed letters"): *lock a word* puts a button per word where the filters are, and the
+  locked word's letters are buttons there after, numbered since a word may have one twice. Those the
+  typed shape had are checked off by going through the word beside `{item_fill}`. Each letter left
+  lists the best two on the rack starting with it, and the letters nothing can start get one reroll.
+  It is all kept in variables, so it outlives a restart. A dry run's *List to words* did not see what
+  the run had set, and a `+` at both ends of a long shape was cut at 200 letters; both fixed.
+  **The mystery word is worked out from its definition** (2026-12-19, from a screenshot of the
+  quest's tooltip): the game's `definitions.json` is a word file as it stands (`w`, and `d` for the
+  meaning), and all 2,000 of `definition_quest_words.txt` have one, none the same. Alt+W with the
+  pointer on the quest reads the tooltip (what is between *whose definition is* and *Reward*); the
+  *definition* button asks for a few of its words instead. What it needed is general:
+  **`detail ~ some words` in a filter is says nearly** (`nearlySays`), 7 in 10 of the words of three
+  letters or more, a letter wrong in each allowed. On 500 of them, none missed, 95% came to one
+  word and the rest to a few, as written or with a letter wrong in one word of six. The word
+  helper keeps six files, not three, since this and the cursed words made five and the largest was read again each time.
+  **It loads its code when it starts**, so a change to `lists.ts` reaches it five idle minutes later.
+  The hover works in the game. **The level's panel ends at its *Show Mods* or *Hide Mods* line**
+  (his idea, the same day): open, its mods were taken for quests, so only lines under that one count
+  (looked for as "hide m" and "show m", since it reads as "Hide Mads"), and the words dropped before
+  stay for when a tooltip covers it.
+  **The reader drops spaces as well as numbers** ("A POINTWORD", 2026-12-22), so no pattern for a
+  quest may need a space before WORD; every title in the game was tried without both. Vowel-heavy
+  is 6+ letters with 2 consonants at most (y is a vowel): the code has a looser one for 5 letters
+  behind `Quest.variant`, which the quest is never made with, and offering both cost him an *ayaya*.
+  **A blueprint holds 400 boxes now, not 200** (`LIMITS`, with 800 wires and the no-pause limit):
+  that blueprint was at 195, and boxes past the limit are dropped as it is saved, with nothing said.
+- **Easier to read and make (2026-12-18)**, asked for as the board being hard to see, with
+  "anything else to make everything easier to read, use, make, edit". **No more "Can use"
+  lists**: a text box of an action has a `{ }` button by its label (`WordsPicker` in
+  `Canvas.tsx`), and typing `{` opens it too, from the input's `InputEvent.data`, not a keydown,
+  since focus moving to the finder during the keydown would put the `{` there. It finishes
+  that `{` rather than adding another, and puts the word at the cursor. The field is a div then,
+  or a label would hand the button's click to the text box. **Hints are two lines** until the
+  field has focus (`.bp-field > .bp-hint`), with the whole of it as a tooltip. **A text area is as
+  tall as its lines**, two to twelve (`rowsFor`). **A box can fold** (`folded` on the node,
+  cosmetic like `color`: `cleanGraph` keeps it, `behaviour()` ignores it): only its head, its
+  ways in and out (which sit above the fields, so no pin moves) and a line of what its fields say
+  (`foldedSummary`). ▾ on the head, and the right-click menu for it, the selection or every box.
+  **The status line says each kind of When once** (`whenItRuns` in `view.tsx`): a blueprint with
+  eleven button boxes said "when I press a button in a box" eleven times.
+- **The part of a window is drawn** (the same day, asked for as "a button where you draw a box,
+  but there may be problems with full screen applications, so still let people edit the bounding
+  box with text in a condensed format"). The four *Leave out* fields are `hidden` and drawn by
+  `AreaField`: a 16:9 frame to drag a box in (or drag the box to move it, saved once on letting
+  go), the four numbers in a row, and **Draw it on my PC**. That puts a sheet over the window the
+  box looks at (`drawArea` in `agent/pictures.ts`): layered, dimmed, the part clear (alpha 1, not
+  0, so clicks inside still land on it), never activated, with what to do written at its top.
+  A drag keeps it (`trimOfBox`, `boxBetween` in `web/pictures.ts`), a click that drew nothing
+  keeps the one before, a right click or three minutes gives up. It is a task answered on
+  `/api/blueprints/read` like reading, since it waits on a person; `POST
+  /api/blueprints/draw-area` waits for it, with `stop` to take it down. *The window in front*
+  cannot be known from the board, where the browser is in front, so it draws over the main
+  screen and says so; so does a game that is not open. Percentages go to a tenth now. Verified:
+  posted clicks on the sheet over a test window gave 9.9 / 25.7 / 11.5 / 23.4, which is the
+  window's arithmetic; a click left it up and a right click gave up. In the pane, with writes
+  blocked: a drag in the frame, a move, the `{ }` list at the cursor, `{` typed, a fold, and no
+  sideways scroll at 375. **Not verified**: the sheet over a real game, and a real mouse on it.
+- **Find a box, and frames (2026-12-18)**, asked for from the suggestions after the pass
+  above. **Find a box** on the board's bar (Ctrl+F with the board focused) matches every word
+  typed against a box's kind, name and what each field says, and frames by name; the list
+  says the field it was found in, the box's own line (`foldedSummary`) and the frame it sits
+  in, since a blueprint has a dozen *Write a picture* boxes that differ only in their words.
+  Enter goes to it (centred, at 80% zoom or closer) and on to the next; the arrows pick from
+  the list while it is open. **Frames** are `frames` on the graph (`Frame` in `engine.ts`),
+  cosmetic like `color`: `cleanGraph` keeps them only when there are any, so a graph without
+  stays as saved, and `behaviour()` never read past nodes and wires. Which boxes are in one is
+  where they sit (the middle of a box's head inside it), worked out when it is dragged, so
+  nothing to keep in step. Dragged by its name it takes its boxes and any frame wholly inside;
+  by the corner it changes size alone. **Pressed twice it is renamed**, not double-clicked:
+  the board captures the pointer, so a `dblclick` lands on the board, and the second press
+  has to `preventDefault`, or the browser moves focus to the board once the name box has
+  opened and it closes again. The name grows as the board zooms out (15px / zoom, 48 at most)
+  so it can be read from far off. *Put it in a frame* on a box's menu, *Add a frame here* on
+  the board's, ▭ Frame on the bar; the frame's menu selects, folds or opens what is in it.
+  Shared pictures draw them. Graphs were rebuilt as `{ nodes, wires }` in five places on the
+  board, which would have dropped them; they spread the graph now. Verified in the pane with
+  writes blocked and real clicks: found and gone to, a frame round four boxes, dragged (the
+  four moved, the rest did not), resized, renamed by two presses, its menu, no sideways scroll
+  at 375.
+- **The sheet's words had no room**: `wide: 46` gave the text a line it measured as fitting
+  and drew wider, so "give up" was cut to "give …". `wide: 54`; drawn at 16, 20 and 28 they
+  end at 83% to 85% of the panel.
+- **Quicker rerolls, and remembered (2026-12-18)**, asked for as "it takes a while". Three
+  changes in `letter-odds.ts`, the same advice either way on the racks measured: the last long
+  count is for the best five ways, not twenty (`FINAL_WAYS`), most of which were never shown;
+  when every word is worth the same, a hand stops at the first that fits, except in that last
+  count, which says which words come up and would have said "eeew"; and for long words (6 or
+  more) a set of a hand's letters is counted first and skipped when it has too few for any of
+  them, so a hand of 12 with no 12+ word tries one set and not a thousand (for short words that
+  counting cost more than it saved). Measured on one quest each: 1.3s to 0.8, 1.8 to 0.7, 1.0
+  to 0.5. And `word-child.mjs` keeps the last 32 answers by what was asked, since the dealing is
+  seeded by the hand: a filter or a refresh on the same rack is answered at once.
+- **The reroll aims at the filter** (2026-12-18, asked for as "based on getting higher of the
+  modifier I am filtering for, not just score"): while the list is in order by score, *Best letters
+  to keep* goes by the first filter picked, from its own table of the attributes' sums (a tower's
+  number, then a modifier's add, then its multiplier), and the advice says what it counts ("26 →
+  40 damage on average"). Put in order by anything else, it goes by that, as before.
+- **Words of a shape** (2026-12-18, `shape` on both word boxes, `shapedLike` in `word-file.ts`),
+  asked for as working out Towers of Babble's meta words from the buildings on the board. As a
+  crossword asks: `?` one letter, `*` any number, `[aeiou]` one of those, commas between several;
+  each word found has `fill`, the letters that went in the spaces (`{item_fill}`, left out of its
+  note). With a shape, *Find words* with no letters is any word, since a meta word is not made
+  from the rack; without one, no letters still finds nothing, so a rack read as empty does not
+  list the whole file. *Only words starting with* takes several with commas, so `[{fill}]*` and
+  a list of beginnings both ask "a word starting with one of these". **A running server drops a
+  field it does not know as it saves**, so a blueprint using a new field is put in only after a
+  restart.
+  How the game makes meta words, read from its code (`Sim.MetaWords`): a building of foot size 2
+  with a word, its first letter; a run is every such building touching the last, left to right or
+  top to bottom (and backwards with the *mirrored* relic), and **the whole run** must be a word in
+  `units.json` of 3 or more, not a factory; a building beside a meta word that does not spell on
+  with it breaks it. Each building in one gets half the word's stats (`Strength` 0.5, raised by a
+  talent): a modifier word's adds and grants at half, its multipliers half as far from 1; a tower
+  or harvester word half what it has beyond its kind's default. A third modifier slot comes from
+  claiming a quest (`GameController`: "gained a third mod slot!"), one per building, never a
+  civilian, and a level's mod limit can hold it lower.
+- **A loop through a Repeat's or For each's way on after the last is a plain loop**: only one
+  back through *Each* nests a go inside the last, which is what `loops.ts` warns of in red.
+- **The finder answers a press while it works that out**: the dealing is a
+  generator run 15ms at a time, newest first (three at most), or every press of
+  a sort button would have waited two seconds for an answer nobody wanted.
+- **Stop my other runs** (`stop-others`): a second press of one box starts it
+  over, but nothing ended what *another* box had started, so a slow run from
+  Alt+W would have written its old words over what a button had just asked for.
+- **Read text can keep to what is on one color** (`on`, `behind`, `near`; asked for
+  as "so we can specify beige"). In letter mode it is applied before anything is
+  read (`onlyOn`), which is also what makes it quick: the real game, 738ms to
+  124. **The holes in what is kept are kept too**, since a letter may be told by
+  its hole and what is behind a hole is the letter. They go again after the vote.
+- **It can keep to several colors** (`also`), since an upgraded letter's tile in Towers of
+  Babble is another: a V turned gold was missed. Silver `#bec0ae`, gold `#e7b43d`, diamond
+  `#86c9cd`; gold measured, the others worked out from the tint the game puts on the same
+  picture. To try a tile in another color, scale that color by the shading of a real one:
+  multiplying a compressed screenshot by a tint blows up the noise in its darkest channel.
+- **Only words starting with / with these letters in them** (`first`, `holds`,
+  `spelledWith`) are on both word boxes, so the advice on what to keep is for the
+  word being aimed at. His blueprint fills them from the tiles in the game's word
+  bar, which are still letters he has, so both rows are read and told apart by how
+  far down they are. **Holding tiles for a reroll puts them in that same bar**, so
+  a *word bar: on* button in the corner switches the filter off.
+- **Several filters at once, and a right click to sort** (asked for as "filter for
+  multiple attributes"). The general pieces: `needs` on both word boxes (`having`:
+  a line each, all of them, `;` for any one of), a third row, lit and marked
+  buttons by name (`litAre`, `marked`), `mouse` on the button box, *Put in or take
+  out* (`list-flip`) and *Look it up* (`look-up`), which is what turns a button's
+  name into what it filters and sorts by without a box for each. **What is picked is
+  kept in a variable as words**, since lists are forgotten with the app. A plain
+  number every tower has (range 4, damage 5) is not *having* range, so those ask for
+  more than the usual. Sorting by a detail counts only while it is one of two or
+  more filters, and is the score otherwise: that rule is wired, as a list of what
+  can be sorted by, and not in any box.
+- **`{splash|0}` in a sum** is 0 where there is none (`or` on a word in `maths.ts`),
+  without which a sum over six abilities was no number for any word lacking one. A
+  `longtext` holds 4,000 characters now, for a table of such sums.
+- **A note says whatever the words were sorted by** (`detailsIn`), even when it is what
+  most words have. Eleven towers at 114.99 toughness with no health or armor beside
+  them read as the box having lost them; they were all the ordinary 100 and 1.
+- **What Towers of Babble does with its numbers**, read from its code and wired in
+  his blueprint, not in any box: armor blocks `a / (a + 6.67)`, with no cap; shots a
+  second are `((1 + 1/interval) / 2)^0.78`; crit is worth `1.1 + 0.007c` on average;
+  poison is dealt each second for 3 seconds and every hit adds another, never crit;
+  a burn aura is 0.63 a second for each point, to each enemy in it. Multishot and
+  pierce multiply by his rule (1 + each, half for pierce, burn counted on 5 enemies).
+  **Splash and chain go by the game's own numbers since 2026-12-18**, asked for from a
+  guide's "Generic stat calculation" (Steam guide 3846138119, build 253): splash hits
+  two others for 15% of the hit plus 1.25% a point, 40% at most; chain hits 1 + chain
+  enemies, each jump 90% of the last (`10 * (1 - 0.9^(1 + chain))`); and no tower attacks
+  more than 10 times a second. Splash had counted each point as a whole extra target, so a
+  splash 4 tower read 75 where it does 21, and a +4 splash modifier 60 where it adds 6.
+  The two others a splash reaches are his blueprint's guess, as the five in a burn are.
+  **A tower does 10 more damage than its file says** (and reaches 1.32 further):
+  `balance.json` has a scale that only the loader uses, and the loader was the one
+  method the reader could not show. It said nothing, so the first DPS was wrong by
+  that much while matching "the game's rules" exactly. A method that comes back
+  empty is a question, not an answer.
+- **Harvesting** is rounded to a whole amount, taken from 1 + multi harvest nodes
+  at once, every interval (1.25 times it for ore, 1.5625 for crystal, no less than
+  0.25s) and then a rest of `0.85 + 1.65 √(interval / 3.2)` seconds. The rest is why
+  a fast harvester is worth less than its interval says.
+- **A box hears its clicks through the hotkeys' pump**, so a test of one by itself
+  has to run `PeekMessageW` and `DispatchMessageW` or it hears nothing.
+- **A Variable box starts as a number**: words for its start come out as 0. A
+  variable holding words is set by a *Set a variable* on the way.
+- **A letter told by the hole in it is the whole letter** (`oneOfEach`): the A
+  of the real rack was read right and measured as its hole, so a filter by
+  height would have dropped it.
+
+Verified on the real rack with the game open: ten letters of ten, and every
+sort. **Not verified**: the box over the game itself. **Never test this by
+copying a piece of the screen**: the test window was not in front, and the
+copy was of whatever was. Draw `writeOut` to a file.
+
+## Words that go together (2026-12-25)
+
+Asked for as Towers of Babble's semantic bonuses: a modifier often seen with a
+building's word gives it up to +50%. The box is the general piece, two lists
+matched by what the words mean, and the game's rule is a sum in *How good a
+match is*; nothing of the game is in the code.
+
+- **Its files are ones the game has.** `resources.assets#semantic_vectors` is
+  a file inside a Unity one, found by its length and name (`takeOut` in
+  `word-child.mjs`, 8MB at a time) and only read. `web/word-vectors.ts` (no
+  imports) reads the packed kind and the text one GloVe and word2vec come as.
+- **`{rank}`, not `{closeness}`, is what the game goes by**: a modifier's place
+  among the *common* ones of its own kind for that building (*Ranked among
+  words with the same* `kind`). In full: a known pair, or the first 50, is
+  +50%; 51 to 150 falls to +30%; and the second file counts only its first 50.
+  All 6 pairs in the save it was worked out from agree.
+- **Ties keep the second list's order**, so finding the modifiers best first by
+  the lit sort is what orders those that give the same.
+- **1.5 seconds the first time, 20ms after**: the files and the ranked groups
+  are kept with the word lists, in the process that ends when unused.
+
+**In that blueprint, not here:** what is built comes from the words in the
+Inventory and Damage panels that the word list calls towers or harvesters,
+plus *add buildings*, since the game writes it nowhere and its map labels
+cannot be read reliably. A new level's name empties it. The list adds up, so
+**one bad read stays all level**: the game's note "Buildings that can be moved
+because they were placed this round" shows there, and half its words are
+towers. Names are in capitals and messages are not, which is what *is in
+capitals* is for (`ALONE_TESTS`: the tests with nothing to look for).
+
+**A level's own word rules** ("must include the letter 'S'") are read off the
+panel under the level's name. **"Level Mods:" says it is open, not "Hide
+Mods"**, which is pale gray on white and was missed by the reader in one of two
+screenshots; either will do. The panel is one text, asked of *Look it up* once
+for each sort of rule (`1 {text}, 2 {text}`), since only the first line that
+fits is taken. Closed, the last rules stand while the level's name is the same.
+A letter alone on a line of its own is not read, and I and l look alike: the
+box says so for both. `{first_letter}` and `{last_letter}` are there for the
+rules about vowels at either end.
+
+**A copy of a blueprint with test boxes added stops at 400 like any other**,
+and drops the rest without a word: a trial of nine starts ran four of them
+half joined up.
+
+## Audited before 0.6.6 (2026-12-22)
+
+- **A pattern somebody types is never made into a regular expression with
+  more than one `*`.** *Look it up*'s `*` and `#` were one, and a line of stars
+  took exponential time on the server, which is every screen. `patternOf`
+  (`lists.ts`) walks the pattern by hand and remembers the places that failed.
+  `shapedLike` collapses neighboring stars. `blueprints-check` times a hundred.
+- **For each gives the server a turn** (`Effects.breathe`, awaited each go):
+  `setImmediate` every 20ms or so. A loop of lists with nothing to wait for
+  never let go of the thread, so nothing else answered and Stop was not heard.
+  Tried on a real server with 2,000 rows inside 2,000: `/health` answered in 4
+  to 44ms throughout and Stop ended it.
+- **Words looked up in an object use `Object.hasOwn`**: `{constructor}` was
+  filled with a function's source.
+- **A picture opened as a blueprint is inflated with a count** and stops past
+  `MAX_TEXT`; the size was only checked after it had all been unpacked.
+- **The shared picture** (`share-draw.ts`) is up to 8,192 a side and 16 million
+  pixels. The board shrinks to fit that; the title and foot do not shrink with
+  it (`big`), since on 307 boxes the name was unreadable. The bounds include
+  the wires' curves: one looping left went off the edge. A blueprint of
+  hundreds of boxes is still too small to read box by box; the picture is for
+  opening, and shows its shape.
+- **`okToShare` looks for a path** (a drive, or `\\server`) in any field,
+  since a word list's says the Windows user name.

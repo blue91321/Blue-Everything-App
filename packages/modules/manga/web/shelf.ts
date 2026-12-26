@@ -18,7 +18,8 @@ export interface ShelfRow {
   addedAt: number;
   error: string | null;
   favourite?: boolean;
-  source: object | null;
+  source: { title: string; sourceName: string } | null;
+  status?: string;
   latestNumber?: number | null;
   readUpTo?: number | null;
   lastReleaseAt?: number | null;
@@ -26,9 +27,35 @@ export interface ShelfRow {
   position?: { chapter: number } | null;
   /** Your rating, 1 to 10, or null. */
   rating?: number | null;
+  /** Days between its recent releases, as its source dates them, or null when too few are dated (`server/pace.ts`). */
+  updateGap?: number | null;
+  /** The weekdays it usually lands on, 0 for Sunday. */
+  updateDays?: number[];
 }
 
-export type SortKey = 'read' | 'catchup' | 'updated' | 'title' | 'added' | 'rating';
+/** How often a series updates, from its own recent releases. */
+export type Schedule = 'often' | 'weekly' | 'biweekly' | 'monthly' | 'slow' | 'stopped' | 'unknown';
+
+/**
+ * Its upload schedule, now.
+ *
+ * **Stopped comes first**, whatever the gap used to be: of the 920 series this
+ * was measured on, 471 had nothing new on their source in ninety days, and
+ * "weekly" listing one that was weekly until three years ago is the wrong
+ * answer. Stopped is quiet for four times its usual gap and two months at
+ * least, ninety days when the gap is not known, or a series that has ended.
+ */
+export function scheduleOf(s: ShelfRow, now: number): Schedule {
+  if (s.status === 'completed' || s.status === 'cancelled') return 'stopped';
+  if (typeof s.lastReleaseAt !== 'number') return 'unknown';
+  const quiet = (now - s.lastReleaseAt) / (24 * 60 * 60_000);
+  const gap = s.updateGap;
+  if (typeof gap !== 'number') return quiet > 90 ? 'stopped' : 'unknown';
+  if (quiet > Math.max(60, gap * 4)) return 'stopped';
+  return gap <= 5 ? 'often' : gap <= 9 ? 'weekly' : gap <= 18 ? 'biweekly' : gap <= 45 ? 'monthly' : 'slow';
+}
+
+export type SortKey = 'read' | 'catchup' | 'updated' | 'often' | 'chapters' | 'title' | 'added' | 'rating';
 /** Every order but Rating: what Rating falls back on, after the rated ones. */
 export type ThenKey = Exclude<SortKey, 'rating'>;
 
@@ -36,6 +63,8 @@ export const SORT_LABEL: Record<SortKey, string> = {
   read: 'Last read',
   catchup: 'Most to catch up on',
   updated: 'Last updated',
+  often: 'Updates most often',
+  chapters: 'Most chapters',
   title: 'Title',
   added: 'Recently added',
   rating: 'Rating',
@@ -180,6 +209,58 @@ export function storedFavFirst(): boolean {
   }
 }
 
+/** Which shelf the Library is on, per device: read and written by the two below. */
+const SHELF_KEY = 'manga.library-shelf';
+
+/** Home, the first in the Library's row of shelves. Every other id there is a shelf's own, and null is Everything. */
+export const HOME = 'home';
+const EVERYTHING = 'all';
+
+/**
+ * Home until another has been picked. Empty is from before Home, when it was
+ * both "Everything" and never having chosen, so it is Home too.
+ */
+export function storedShelf(): string | null {
+  try {
+    const v = localStorage.getItem(SHELF_KEY);
+    return !v ? HOME : v === EVERYTHING ? null : v;
+  } catch {
+    return HOME;
+  }
+}
+
+export function keepShelf(id: string | null): void {
+  try {
+    localStorage.setItem(SHELF_KEY, id ?? EVERYTHING);
+  } catch {
+    // Kept for this visit only.
+  }
+}
+
+/** Which of its chips the Library is on (All, Favorites, New chapters…), per device. */
+export const SHOW_KEY = 'manga.library-show';
+
+/** Have the Library open on this shelf (null is Everything), for a link to one from somewhere else, and on this chip if one is given. */
+export function openLibraryOn(shelfId: string | null, show?: 'all' | 'starred' | 'new'): void {
+  keepShelf(shelfId);
+  try {
+    if (show) localStorage.setItem(SHOW_KEY, show);
+  } catch {
+    // It opens on the chip it was on.
+  }
+}
+
+/** The Library's "Reverse the order" box, per device like its sort. Off by default. */
+export const REVERSE_KEY = 'manga.library-reverse';
+
+export function storedReverse(): boolean {
+  try {
+    return localStorage.getItem(REVERSE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The order, then the boxes on top of it.
  *
@@ -192,27 +273,38 @@ export function storedFavFirst(): boolean {
  * in `then`'s order: the sort you had before choosing Rating. The unrated ones
  * follow in that same order, and only they take the boxes, as asked: a 10 you
  * rated stays above a series with a new chapter you have not rated.
+ *
+ * **Reversed** turns the order over and not the boxes, and what has no value to
+ * order by (never read, no release date) stays at the end both ways: reversed
+ * *Last read* is for what you left longest ago, not for what you never opened.
  */
 export function sorted<T extends ShelfRow>(
   list: T[],
   key: SortKey,
   newFirst: boolean,
   favFirst = false,
-  then: ThenKey = 'read'
+  then: ThenKey = 'read',
+  reverse = false,
+  now = Date.now()
 ): T[] {
   if (key === 'rating') {
     const isRated = (s: ShelfRow) => typeof s.rating === 'number';
     // Stable, so equal ratings keep `then`'s order.
-    const rated = sorted(list.filter(isRated), then, false).sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+    const rated = sorted(list.filter(isRated), then, false).sort((a, b) => ((b.rating ?? 0) - (a.rating ?? 0)) * (reverse ? -1 : 1));
     return [...rated, ...sorted(list.filter((s) => !isRated(s)), then, newFirst, favFirst)];
   }
   const byTitle = (a: ShelfRow, b: ShelfRow) => a.title.localeCompare(b.title);
-  const desc = (f: (s: ShelfRow) => number | null | undefined) => (a: ShelfRow, b: ShelfRow) =>
-    (f(b) ?? 0) - (f(a) ?? 0) || byTitle(a, b);
+  // Biggest first, and what has nothing to go by last, whichever way round.
+  const desc = (f: (s: ShelfRow) => number | null | undefined) => (a: ShelfRow, b: ShelfRow) => {
+    const x = f(a) ?? null;
+    const y = f(b) ?? null;
+    if (x === null || y === null) return Number(x === null) - Number(y === null) || byTitle(a, b);
+    return (reverse ? x - y : y - x) || byTitle(a, b);
+  };
   const copy = [...list];
   switch (key) {
     case 'title':
-      copy.sort(byTitle);
+      copy.sort((a, b) => (reverse ? byTitle(b, a) : byTitle(a, b)));
       break;
     case 'added':
       copy.sort(desc((s) => s.addedAt));
@@ -225,6 +317,18 @@ export function sorted<T extends ShelfRow>(
       break;
     case 'updated':
       copy.sort(desc((s) => s.lastReleaseAt));
+      break;
+    case 'chapters':
+      copy.sort(desc((s) => s.latestNumber));
+      break;
+    case 'often':
+      // The shortest gap first; one that has stopped no longer has one.
+      copy.sort(
+        desc((s) => {
+          const pace = scheduleOf(s, now);
+          return pace === 'stopped' || pace === 'unknown' ? null : -s.updateGap!;
+        })
+      );
       break;
   }
   if (!newFirst && !favFirst) return copy;

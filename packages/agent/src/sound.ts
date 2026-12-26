@@ -28,8 +28,17 @@
  * `SND_NOSTOP` is deliberately *not* used: a newer sound should cut off an older
  * one rather than being dropped, because the newest is always the one describing
  * what just happened.
+ *
+ * ### On Linux, a player that is already there (2026-11-29)
+ *
+ * winmm is Windows', so on Linux the same temp WAV goes to the first of
+ * `pw-play` (PipeWire, which SteamOS runs), `paplay` or `aplay` on the PATH, as
+ * a child with its own arguments and no shell. A process per sound is the cost
+ * this file once avoided, and it is paid only where there is no winmm. MCI's
+ * `.mp3` playing (`playSoundFile`) is for blueprints, which do not run on Linux
+ * yet, and says so.
  */
-import koffi from 'koffi';
+import { execFile } from 'node:child_process';
 import { writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -44,12 +53,23 @@ import { DEFAULT_TONE, SOUND_EVENTS, TONES, wav, type Blip, type SoundName, type
 export { DEFAULT_TONE, SOUND_EVENTS, TONES, TONE_NAMES } from '@everything/shared/sound';
 export type { Blip, SoundName, ToneName } from '@everything/shared/sound';
 
-const winmm = koffi.load('winmm.dll');
+/** Loaded only on Windows, so koffi never asks Linux for a DLL. */
+const winmm = process.platform === 'win32' ? (await import('koffi')).default.load('winmm.dll') : null;
 
-const PlaySoundW = winmm.func('int __stdcall PlaySoundW(const char16_t *sound, void *module, uint32_t flags)');
+const PlaySoundW = winmm?.func('int __stdcall PlaySoundW(const char16_t *sound, void *module, uint32_t flags)');
 /** MCI: plays what PlaySound cannot (an .mp3), and says how long it is. */
-const mciSendStringW = winmm.func('uint32_t __stdcall mciSendStringW(const char16_t *command, void *answer, uint32_t length, void *window)');
-const mciGetErrorStringW = winmm.func('int __stdcall mciGetErrorStringW(uint32_t code, void *text, uint32_t length)');
+const mciSendStringW = winmm?.func('uint32_t __stdcall mciSendStringW(const char16_t *command, void *answer, uint32_t length, void *window)');
+const mciGetErrorStringW = winmm?.func('int __stdcall mciGetErrorStringW(uint32_t code, void *text, uint32_t length)');
+
+/** On Linux: the first player on the PATH, found once. */
+const onPath = (command: string): boolean =>
+  (process.env.PATH ?? '').split(':').some((dir) => dir !== '' && existsSync(join(dir, command)));
+const linuxPlayer = process.platform === 'linux' ? (['pw-play', 'paplay', 'aplay'].find(onPath) ?? null) : null;
+
+function playWithLinuxPlayer(path: string): void {
+  if (!linuxPlayer) throw new Error('no sound player on this machine (pw-play, paplay or aplay)');
+  execFile(linuxPlayer, linuxPlayer === 'aplay' ? ['-q', path] : [path], { timeout: 60_000 }, () => {});
+}
 
 const SND_ASYNC = 0x0001;
 const SND_FILENAME = 0x00020000;
@@ -144,7 +164,9 @@ export function playSound(name: SoundName): void {
 export function playTone(tone: ToneName, loudness = volume): void {
   if (TONES[tone].length === 0 || loudness <= 0) return;
   try {
-    PlaySoundW(fileFor(tone, Math.round(loudness)), null, SND_ASYNC | SND_FILENAME | SND_NODEFAULT);
+    const file = fileFor(tone, Math.round(loudness));
+    if (PlaySoundW) PlaySoundW(file, null, SND_ASYNC | SND_FILENAME | SND_NODEFAULT);
+    else playWithLinuxPlayer(file);
   } catch {
     // Deliberately silent, in both senses.
   }
@@ -166,10 +188,12 @@ export function playWavBytes(bytes: Uint8Array): void {
 
 /** A .wav already on disk, played without waiting for it. */
 export function playWavFile(path: string): void {
+  if (!PlaySoundW) return playWithLinuxPlayer(path);
   if (!PlaySoundW(path, null, SND_ASYNC | SND_FILENAME | SND_NODEFAULT)) throw new Error('Windows would not play it');
 }
 
 function mci(command: string): string {
+  if (!mciSendStringW || !mciGetErrorStringW) throw new Error('playing a sound file is Windows-only for now');
   const answer = Buffer.alloc(512);
   const code = mciSendStringW(command, answer, 256, null);
   if (code) {

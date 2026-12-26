@@ -25,10 +25,13 @@ rmSync('./data/smoke-modules.json', { force: true });
 rmSync('./data/smoke-data', { recursive: true, force: true });
 
 // Imported after the env is set, so config picks up the throwaway database.
-const { runMigrations } = await import('../db/migrate.js');
+const { isNewDatabase, runMigrations } = await import('../db/migrate.js');
+const { beginSetup } = await import('../onboarding.js');
 const { buildApp } = await import('../app.js');
 
+const newBefore = await isNewDatabase();
 await runMigrations();
+const newAfter = await isNewDatabase();
 const app = await buildApp();
 
 let failures = 0;
@@ -66,6 +69,21 @@ check('server boots and the database answers', health.statusCode === 200);
 // this suite passes or fails depending on what time of day it runs.
 await app.inject({ method: 'PATCH', url: '/api/settings', payload: { quietHoursEnabled: false } });
 
+console.log('\na brand-new install');
+{
+  const onboarding = async () => ((await app.inject({ method: 'GET', url: '/api/session' })).json() as { onboarding: { done: boolean } }).onboarding;
+  const noticing = async () => Boolean(((await app.inject({ method: 'GET', url: '/api/settings' })).json() as { noticeActivity: number }).noticeActivity);
+  check('a database with nothing in it is a new install, and only then', newBefore && !newAfter, `${newBefore} ${newAfter}`);
+  check('an install from before is not asked to set up again', (await onboarding()).done && (await noticing()));
+  await beginSetup();
+  check('a new one opens on setup', !(await onboarding()).done);
+  check('  ...and notices nothing until it is asked', !(await noticing()));
+  await app.inject({ method: 'PATCH', url: '/api/settings', payload: { noticeActivity: true } });
+  await app.inject({ method: 'PUT', url: '/api/onboarding', payload: { done: true } });
+  await beginSetup();
+  check('  ...and once answered, the answer stays', (await onboarding()).done && (await noticing()));
+}
+
 console.log('\ntask -> nudge');
 const created = await post('/api/tasks', {
   title: 'Take the bins out',
@@ -99,6 +117,8 @@ check('and it was not an escalation', afterBody.deliver[0]?.escalated === false)
 // Regression: the sweep used to re-queue a task the moment its nudge stopped
 // being pending, which on a 2s agent poll meant a toast every 2 seconds.
 console.log('\nback-off after delivery');
+const longTitle = await post('/api/attention', report({ reason: 'moments later', title: 'x'.repeat(2000) }));
+check('a window with a very long title is still reported', longTitle.statusCode === 200, String(longTitle.statusCode));
 const immediately = await post('/api/attention', report({ reason: 'moments later' }));
 check('an ignored task does not immediately nudge again', titles(immediately).length === 0, titles(immediately).join(', '));
 
@@ -206,6 +226,19 @@ await post('/api/nudges', {
 });
 const stale = await post('/api/attention', report({ reason: 'long after the reminder mattered' }));
 check('an expired reminder never fires', !titles(stale).includes('Drink water (stale)'), titles(stale).join(', '));
+
+console.log('\nwho may restart the app');
+{
+  // Asked of the rule, never of the route: a restart allowed here would restart the real app.
+  const { mayRestart } = await import('../routes/restart.js');
+  const from = (deviceKind: string | null, isLocal = false) => ({ isLocal, deviceKind, deviceId: deviceKind && deviceKind !== 'local' ? 'x' : null });
+  check('this PC, and a phone, browser or desktop app signed in to it', mayRestart(from('local', true)) && ['phone', 'browser', 'windows-agent'].every((k) => mayRestart(from(k))));
+  check("but no copy's key, linked server or extension", !['instance', 'peer', 'extension'].some((k) => mayRestart(from(k))));
+  check('nor anything without a device', !mayRestart(from(null)));
+  check("nor anything on a friend's copy", !mayRestart(from('phone'), true) && !mayRestart(from('local', true), true));
+  const status = (await app.inject({ method: 'GET', url: '/api/restart' })).json() as { startedAt?: number };
+  check('and it says when it started', typeof status.startedAt === 'number' && status.startedAt <= Date.now(), JSON.stringify(status));
+}
 
 console.log('\nlocal trust cannot be reached through a proxy');
 {
@@ -1385,6 +1418,236 @@ console.log('\nhabit modes: a gap after doing it, and a gauge that drains');
   }
   check('  ...held, it waits and asks again; let go, it goes the other way', heldAsks.length === 2 && holdSteps.filter((st) => st.node === 'h').map((st) => st.result).join() === 'yes,no' && holdSteps.some((st) => st.node === 'done'), JSON.stringify(holdSteps));
   await app.inject({ method: 'DELETE', url: '/api/blueprints/variables/smoke_hold' });
+
+  /*
+   * Pictures of windows are the agent's, played here by hand, so what is
+   * checked is what it is asked for, and that switching the blueprint off takes
+   * them down though its run is long over.
+   */
+  const picBp = (await post('/api/blueprints', { name: 'Smoke pictures' })).json() as { id: string };
+  const picGraph = {
+    nodes: [
+      { id: 'go', type: 'on-button', x: 0, y: 0, fields: {} },
+      { id: 't', type: 'picture-take', x: 300, y: 0, fields: { name: ' Now ', which: 'game', game: 'fsd.exe', as: 'normal', left: 12, area: 'all' } },
+      { id: 'k', type: 'picture-keep', x: 600, y: 0, fields: { a: 'now', b: 'before', into: 'changes' } },
+      { id: 'v', type: 'set-variable', x: 900, y: 0, fields: { name: 'smoke_diff', how: 'text', words: '{different}' } },
+      { id: 's', type: 'picture-show', x: 1200, y: 0, fields: { name: 'changes', show: 'box', opacity: 60 } },
+      { id: 'i', type: 'if-picture', x: 1500, y: 0, fields: { a: 'now', b: 'before', least: 10 } },
+    ],
+    wires: [
+      { id: 'p1', from: 'go', pin: 'then', to: 't' },
+      { id: 'p2', from: 't', pin: 'then', to: 'k' },
+      { id: 'p3', from: 'k', pin: 'then', to: 'v' },
+      { id: 'p4', from: 'v', pin: 'then', to: 's' },
+      { id: 'p5', from: 's', pin: 'then', to: 'i' },
+    ],
+  };
+  await app.inject({ method: 'PUT', url: `/api/blueprints/${picBp.id}`, payload: { enabled: true, graph: picGraph } });
+  const picHello = (await post('/api/blueprints/agent', {})).json() as { version: string };
+  const picAlive = setInterval(() => undefined, 50);
+  const picAsked: Array<Record<string, unknown>> = [];
+  /** Play the agent until it has been asked for `last`, answering comparisons with 12%. */
+  const picPlay = async (last: string) => {
+    let done: Array<{ id: unknown; value?: number }> = [];
+    for (let i = 0; i < 12; i += 1) {
+      const { tasks } = (await post('/api/blueprints/agent', { version: picHello.version, waitMs: 1500, done })).json() as { tasks: Array<Record<string, unknown>> };
+      picAsked.push(...tasks);
+      done = tasks.map((t) => ({ id: t.id, ...(t.do === 'picture-keep' || t.do === 'picture-differ' ? { value: 12 } : {}) }));
+      if (tasks.some((t) => t.do === last)) break;
+    }
+    await post('/api/blueprints/agent', { version: picHello.version, waitMs: 0, done });
+  };
+  const picRun = post(`/api/blueprints/${picBp.id}/run`, { from: 'go', dry: false });
+  await picPlay('picture-differ');
+  const picDone = (await picRun).json() as { steps?: Array<{ node: string; said: string; result: string }> };
+  const took = picAsked.find((t) => t.do === 'picture-take');
+  check('"Take a picture" asks the PC for that game only, by its one spelling', JSON.stringify(took?.exes) === '["fsd.exe"]' && took?.name === 'now' && took?.normal === true, JSON.stringify(took));
+  check('  ...and "the whole window" leaves nothing out, whatever was typed before', (took?.trim as { left: number } | undefined)?.left === 0);
+  const keptIt = picAsked.find((t) => t.do === 'picture-keep');
+  check('"Keep the difference" names all three pictures', keptIt?.a === 'now' && keptIt?.b === 'before' && keptIt?.into === 'changes' && keptIt?.add === true, JSON.stringify(keptIt));
+  check('  ...and hands on how much as {different}', !!picDone.steps?.some((st) => st.node === 'v' && /12/.test(st.said)), JSON.stringify(picDone.steps));
+  const showed = picAsked.find((t) => t.do === 'picture-show');
+  check('"Show a picture" in a box, not yet put anywhere', showed?.name === 'changes' && showed?.show === 'box' && showed?.opacity === 60 && showed?.place === undefined, JSON.stringify(showed));
+  check('"Do pictures differ?" goes by how much', !!picDone.steps?.some((st) => st.node === 'i' && st.result === 'yes' && /12%/.test(st.said)), JSON.stringify(picDone.steps));
+  picAsked.length = 0;
+  // Dragged, then shown again: it comes back where it was put.
+  const putSomewhere = await post('/api/blueprints/picture-place', { name: 'Changes', place: { x: 1.2, y: 0.1, width: 0.4 } });
+  const putNowhere = await post('/api/blueprints/picture-place', { name: 'changes', place: { x: 'left' } });
+  check('where a box is dragged to is kept, and nonsense is refused', putSomewhere.statusCode === 200 && putNowhere.statusCode === 400);
+  const picAgain = post(`/api/blueprints/${picBp.id}/run`, { from: 'go', dry: false });
+  await picPlay('picture-differ');
+  await picAgain;
+  const shownAgain = picAsked.find((t) => t.do === 'picture-show');
+  check('  ...and the PC is told it the next time', JSON.stringify(shownAgain?.place) === '{"x":1.2,"y":0.1,"width":0.4}', JSON.stringify(shownAgain));
+  // Put up from the board before there is a picture, by the game it will be one of.
+  picAsked.length = 0;
+  const picPlace = post('/api/blueprints/picture-box', { name: 'changes', opacity: 60, on: true });
+  await picPlay('picture-box');
+  const picPlaced = await picPlace;
+  const putUp = picAsked.find((t) => t.do === 'picture-box');
+  check('"Show the box on my PC" asks for it by the game its picture is taken of', JSON.stringify(putUp?.exes) === '["fsd.exe"]' && putUp?.on === true && (putUp?.place as { x: number } | undefined)?.x === 1.2, JSON.stringify(putUp));
+  check('  ...and says whether that game was there to go by', picPlaced.statusCode === 200 && (picPlaced.json() as { byGame: boolean }).byGame === false);
+  check('  ...and a name only a run can fill in is refused in words', /filled in/.test((await post('/api/blueprints/picture-box', { name: 'card {count}', on: true })).body));
+  picAsked.length = 0;
+  const picOff = picPlay('never');
+  await app.inject({ method: 'PUT', url: `/api/blueprints/${picBp.id}`, payload: { enabled: false } });
+  await picOff;
+  check('switching the blueprint off lets go of the ones it made', ['now', 'changes'].every((n) => picAsked.some((t) => t.do === 'picture-forget' && t.name === n)), JSON.stringify(picAsked));
+  // Taken, then "notice what I'm doing" switched off: gone at once, and refused after.
+  await app.inject({ method: 'PUT', url: `/api/blueprints/${picBp.id}`, payload: { enabled: true, graph: { nodes: picGraph.nodes.slice(0, 2), wires: picGraph.wires.slice(0, 1) } } });
+  const picRun2 = post(`/api/blueprints/${picBp.id}/run`, { from: 'go', dry: false });
+  await picPlay('picture-take');
+  await picRun2;
+  picAsked.length = 0;
+  const picBlind = picPlay('picture-forget');
+  await app.inject({ method: 'PATCH', url: '/api/settings', payload: { noticeActivity: false } });
+  await picBlind;
+  check('with "notice what I am doing" switched off they are let go of', picAsked.some((t) => t.do === 'picture-forget' && t.name === 'now'), JSON.stringify(picAsked));
+  const picRefused = (await post(`/api/blueprints/${picBp.id}/run`, { from: 'go', dry: true })).json() as { steps: Array<{ node: string; said: string }> };
+  check('  ...and no more are taken, saying where that is', picRefused.steps.some((st) => st.node === 't' && /Settings → Notifications/.test(st.said)), JSON.stringify(picRefused.steps));
+  await app.inject({ method: 'PATCH', url: '/api/settings', payload: { noticeActivity: true } });
+  clearInterval(picAlive);
+  await app.inject({ method: 'DELETE', url: '/api/blueprints/variables/smoke_diff' });
+
+  /* Reading text: the PC is asked, answers on its own route, and the list boxes work on what it said. */
+  const readBp = (await post('/api/blueprints', { name: 'Smoke reading' })).json() as { id: string };
+  const step = (id: string, type: string, fields: Record<string, unknown>) => ({ id, type, x: 0, y: 0, fields });
+  const readOrder = ['go', 't', 'f', 's', 'w', 'v'];
+  const readGraph = {
+    nodes: [
+      step('go', 'on-button', {}),
+      step('t', 'read-text', { into: ' Smoke_Rack ', which: 'game', game: 'fsd.exe', each: 'letter', only: 'letters', on: 'color', behind: '#E8DCA9', also: '#E7B43D', near: 6, area: 'part', top: 70 }),
+      step('f', 'list-keep', { list: 'smoke_rack', part: 'y', numberTest: 'least', from: 75, into: 'smoke_row' }),
+      step('s', 'list-sort', { list: 'smoke_row', order: 'up', part: 'text' }),
+      step('w', 'list-words', { list: 'smoke_row', between: 'nothing', saveAs: 'smoke_letters' }),
+      step('v', 'if-list', { list: 'smoke_rack', ask: 'text', test: 'is', value: 'z' }),
+    ],
+    wires: readOrder.slice(1).map((to, i) => ({ id: `r${i}`, from: readOrder[i], pin: 'then', to })),
+  };
+  await app.inject({ method: 'PUT', url: `/api/blueprints/${readBp.id}`, payload: { enabled: true, graph: readGraph } });
+  const readHello = (await post('/api/blueprints/agent', {})).json() as { version: string };
+  const readAlive = setInterval(() => undefined, 50);
+  const readOnce = async (reply: Record<string, unknown>) => {
+    const run = post(`/api/blueprints/${readBp.id}/run`, { from: 'go', dry: false });
+    const { tasks } = (await post('/api/blueprints/agent', { version: readHello.version, waitMs: 1500 })).json() as { tasks: Array<Record<string, unknown>> };
+    const task = tasks.find((t) => t.do === 'read-text');
+    await post('/api/blueprints/read', { id: task?.id, ...reply });
+    return { task, steps: ((await run).json() as { steps: Array<{ node: string; said: string; result: string }> }).steps };
+  };
+  const place = (text: string, x: number, y: number) => ({ text, x, y, width: 2, height: 4, color: '#222222' });
+  const readDone = await readOnce({ items: [place('T', 30, 80), place('C', 10, 80), place('A', 20, 80), place('Z', 50, 72), { nonsense: true }] });
+  check('"Read text" asks the PC for letters in that part of that game', JSON.stringify(readDone.task?.exes) === '["fsd.exe"]' && readDone.task?.each === 'letter' && (readDone.task?.trim as { top: number }).top === 70 && JSON.stringify(readDone.task?.on) === '{"color":"#e8dca9","near":6,"also":["#e7b43d"]}', JSON.stringify(readDone.task));
+  const readState = (await app.inject({ method: 'GET', url: '/api/blueprints' })).json() as { lists: Array<{ name: string; count: number }>; variables: Record<string, unknown> };
+  check('  ...and what it says is kept, filtered, sorted and written out', readState.variables.smoke_letters === 'ACT' && readState.lists.find((l) => l.name === 'smoke_rack')?.count === 4, JSON.stringify([readState.lists, readDone.steps]));
+  check('"Is it in a list?" finds it, capital or not', readDone.steps.some((st) => st.node === 'v' && st.result === 'yes'), JSON.stringify(readDone.steps));
+  const readFailed = await readOnce({ error: 'that window is minimised' });
+  check('a window that cannot be read fails in its words', readFailed.steps.some((st) => st.node === 't' && st.result === 'failed' && /minimised/.test(st.said)), JSON.stringify(readFailed.steps));
+  const readDry = (await post(`/api/blueprints/${readBp.id}/run`, { from: 'go', dry: true })).json() as { steps: Array<{ node: string; said: string; result: string }> };
+  check('a Test reads nothing, and goes by what was read last', readDry.steps.some((st) => st.node === 't' && /Going by/.test(st.said)) && readDry.steps.some((st) => st.node === 'w' && /ACT/.test(st.said)), JSON.stringify(readDry.steps));
+  // Words found in a file on the PC, best by a sum, written out and made a picture of.
+  const wordNodes = [
+    step('go', 'on-button', {}),
+    step('fw', 'find-words', { letters: '{smoke_letters}', path: 'C:\\Words\\units.json', within: 'C:\\Words\\only.txt', by: '{damage} / 2', where: 'kind', has: 'tower, {smoke_letters}', first: '{smoke_unset}', holds: '{smoke_letters}', needs: 'slow; slow_grant\n{range} > 4', hide: 'kind, x', into: 'smoke_words', most: 5 }),
+    step('kl', 'letters-keep', { letters: '{smoke_letters}', path: 'C:\\Words\\units.json', by: 'damage', odds: 'A 3, C 1', deal: 'even', vowels: 45, into: 'smoke_keepers' }),
+    step('sk', 'set-variable', { name: 'smoke_keep', how: 'text', words: '{keep}/{swap} {average} {chance} {best_word} {best_now}' }),
+    step('kc', 'letters-keep', { letters: '{smoke_letters}', path: 'C:\\Words\\units.json', by: 'damage', aim: 'clear', into: 'smoke_clearers' }),
+    step('lu', 'letters-use', { letters: '{smoke_letters}', path: 'C:\\Words\\units.json', by: 'damage', into: 'smoke_spell', others: 'smoke_ways' }),
+    step('su', 'set-variable', { name: 'smoke_used', how: 'text', words: '{words}/{left} {left_over} {total} {how_many}' }),
+    step('lw', 'list-words', { list: 'smoke_words', between: 'line', each: '{count} {item}{item_nothing} | {item_damage} | {item_note}' }),
+    step('pw', 'picture-write', { name: 'Smoke Words', words: '# {found} words\n{list}', which: 'game', game: 'fsd.exe', wide: 30, buttons: 'By power\nBy {smoke_letters}', lit: 2, buttons2: 'All', buttons3: 'slow\ncrit', litAre: 'slow, {smoke_letters}', marked: 'slow', title: '{found} found', corner: 'refresh\nclose', long: 'wrap' }),
+    step('gw', 'list-get', { list: 'smoke_words', which: 'number', number: 2 }),
+    step('sv', 'set-variable', { name: 'smoke_word', how: 'text', words: '{item} {item_range}' }),
+  ];
+  const pressNodes = [
+    step('any', 'on-picture-button', { name: 'smoke words', row: 'first' }),
+    step('sp', 'set-variable', { name: 'smoke_pressed', how: 'set', value: '{button_number} * 10' }),
+    step('one', 'on-picture-button', { name: 'Smoke Words', row: 'first', button: 'by power' }),
+    step('pick', 'on-picture-button', { name: 'smoke words', row: 'third', mouse: 'right' }),
+    step('pf', 'list-flip', { list: 'smoke picked', value: '{button}' }),
+    step('pl', 'look-up', { words: '{button}, {smoke_unset}, nothing', table: 'slow: {range} > 4\nslow: again', saveAs: 'smoke_looked' }),
+    step('pw2', 'list-words', { list: 'smoke picked', saveAs: 'smoke_picked' }),
+    step('long', 'on-picture-button', { name: 'smoke long' }),
+    step('lo', 'wait', { minutes: 0.4, unit: 'seconds' }),
+    step('ls', 'set-variable', { name: 'smoke_late', how: 'text', words: 'late' }),
+    step('take', 'on-picture-button', { name: 'smoke take' }),
+    step('ot', 'stop-others', {}),
+    step('os', 'set-variable', { name: 'smoke_took', how: 'text', words: 'took' }),
+    step('so', 'set-variable', { name: 'smoke_one', how: 'text', words: '{button}!' }),
+  ];
+  const pressWires = [['any', 'sp'], ['one', 'so'], ['pick', 'pf'], ['pf', 'pl'], ['pl', 'pw2'], ['long', 'lo'], ['lo', 'ls'], ['take', 'ot'], ['ot', 'os']].map(([from, to]) => ({ id: `p-${from}`, from, pin: 'then', to }));
+  const wordOrder = wordNodes.map((n) => n.id);
+  const wordGraph = { nodes: [...wordNodes, ...pressNodes], wires: [...wordOrder.slice(1).map((to, i) => ({ id: `w${i}`, from: wordOrder[i], pin: wordOrder[i] === 'lu' ? 'some' : 'then', to })), ...pressWires] };
+  await app.inject({ method: 'PUT', url: `/api/blueprints/${readBp.id}`, payload: { enabled: true, graph: wordGraph } });
+  const wordHello = (await post('/api/blueprints/agent', {})).json() as { version: string };
+  const wordRun = post(`/api/blueprints/${readBp.id}/run`, { from: 'go', dry: false });
+  const wordTasks: Array<Record<string, unknown>> = [];
+  let wordDone: Array<{ id: unknown }> = [];
+  for (let i = 0; i < 6 && !wordTasks.some((t) => t.do === 'picture-write'); i += 1) {
+    const { tasks } = (await post('/api/blueprints/agent', { version: wordHello.version, waitMs: 1500, done: wordDone })).json() as { tasks: Array<Record<string, unknown>> };
+    wordTasks.push(...tasks);
+    wordDone = tasks.filter((t) => t.do !== 'find-words').map((t) => ({ id: t.id }));
+    const asked = tasks.find((t) => t.do === 'find-words');
+    if (asked?.keep) await post('/api/blueprints/read', { id: asked.id, total: 1, now: 'cat', best: 4, items: [{ text: 'AC', info: { swap: 'T', swaps: 1, average: 6.5, chance: 40, hopes: 'act' } }] });
+    else if (asked?.cover) await post('/api/blueprints/read', { id: asked.id, total: 1, items: [{ text: 'at', info: { by: 2 } }, { text: 'at', info: { by: 2, words: 1, left: 'C' } }] });
+    else if (asked) await post('/api/blueprints/read', { id: asked.id, total: 9, items: [{ text: 'act', note: 'damage 8', info: { damage: 8 } }, { text: 'cat', info: { damage: 4, range: 7 } }] });
+  }
+  await post('/api/blueprints/agent', { version: wordHello.version, waitMs: 0, done: wordDone });
+  const wordSteps = ((await wordRun).json() as { steps: Array<{ node: string; said: string; result: string }> }).steps;
+  const foundTask = wordTasks.find((t) => t.do === 'find-words');
+  check('"Find words" asks the PC, the letters filled in and the sum left for it', foundTask?.letters === 'ACT' && foundTask?.by === '{damage} / 2' && foundTask?.where === 'kind' && foundTask?.holds === 'ACT' && foundTask?.needs === 'slow; slow_grant\n{range} > 4' && foundTask?.first === undefined && JSON.stringify(foundTask?.has) === '["tower","ACT"]' && JSON.stringify(foundTask?.hide) === '["kind","x"]' && foundTask?.path === 'C:\\Words\\units.json' && foundTask?.within === 'C:\\Words\\only.txt', JSON.stringify(foundTask));
+  const keepTask = wordTasks.find((t) => t.keep) as { by?: string; keep?: Record<string, unknown> } | undefined;
+  check('"Best letters to keep" asks the PC the same way, with how new ones come', keepTask?.by === 'damage' && JSON.stringify(keepTask.keep) === '{"odds":"A 3, C 1","vowels":45,"evens":35,"fewest":30,"most":70}', JSON.stringify(keepTask));
+  const clearTask = wordTasks.filter((t) => t.keep)[1];
+  check('  ...or for using every letter, whatever the words are worth', clearTask?.clear === true && clearTask.by === '' && keepTask !== undefined && !('clear' in keepTask), JSON.stringify(clearTask));
+  const wrote = wordTasks.find((t) => t.do === 'picture-write');
+  check('"Write a picture" hands it the list, written the way asked', wrote?.words === '# 9 words\n1 act | 8 | damage 8\n2 cat | 4 |' && wrote?.name === 'smoke words' && JSON.stringify(wrote?.exes) === '["fsd.exe"]', JSON.stringify([wrote, wordSteps]));
+  const wordState = (await app.inject({ method: 'GET', url: '/api/blueprints' })).json() as { variables: Record<string, unknown>; lists: Array<{ name: string; first: Array<Record<string, unknown>> }> };
+  check('  ...and a detail of one of them is a word of the run', wordState.variables.smoke_word === 'cat 7', JSON.stringify(wordState.variables));
+  check('  ...and what is worth keeping is words of the run', wordState.variables.smoke_keep === 'AC/T 6.5 40 cat 4', JSON.stringify(wordState.variables));
+  check('  ...and so is what uses the letters up', wordState.variables.smoke_used === 'at/C 1 2 1', JSON.stringify(wordState.variables));
+  check('  ...and the screen is not sent every detail', wordState.lists.find((l) => l.name === 'smoke_words')?.first.every((i) => i.info === undefined) === true);
+  check('  ...with its buttons, filled in, and the lit one', JSON.stringify([wrote?.buttons, wrote?.lit, wrote?.buttons2, wrote?.buttons3, wrote?.litAre, wrote?.marked, wrote?.title, wrote?.corner, wrote?.wrap]) === '[["By power","By ACT"],2,["All"],["slow","crit"],["slow","ACT"],["slow"],"9 found",["refresh","close"],true]', JSON.stringify(wrote));
+  const heldNow = async () => ((await app.inject({ method: 'GET', url: '/api/blueprints' })).json() as { variables: Record<string, unknown> }).variables;
+  const onePress = (await post('/api/blueprints/pressed', { name: 'smoke words', number: 2, button: 'By ACT' })).json() as { started: number };
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const afterOne = await heldNow();
+  check('a button pressed starts the box that hears any, with which one it was', onePress.started === 1 && Number(afterOne.smoke_pressed) === 20 && afterOne.smoke_one === undefined, JSON.stringify([onePress, afterOne]));
+  const namedPress = (await post('/api/blueprints/pressed', { name: 'smoke words', number: 1, button: 'By power' })).json() as { started: number };
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const afterNamed = await heldNow();
+  check('  ...and the one that hears it by name', namedPress.started === 2 && Number(afterNamed.smoke_pressed) === 10 && afterNamed.smoke_one === 'By power!', JSON.stringify([namedPress, afterNamed]));
+  const rightPress = async (button: string, right: boolean) => {
+    const { started } = (await post('/api/blueprints/pressed', { name: 'smoke words', number: 1, button, row: 'third', right })).json() as { started: number };
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    return { started, held: await heldNow() };
+  };
+  const leftFirst = await rightPress('slow', false);
+  const picked = [await rightPress('slow', true), await rightPress('crit', true), await rightPress('Slow', true)];
+  check('  ...a right click is heard only by a box that asks for one', leftFirst.started === 0 && picked[0]!.started === 1, JSON.stringify(leftFirst.started));
+  check('  ...put in a list, then taken out, and looked up in a table', picked.map((p) => p.held.smoke_picked).join('|') === 'slow|slow, crit|crit' && picked.map((p) => p.held.smoke_looked).join('|') === '{range} > 4||{range} > 4', JSON.stringify(picked.map((p) => [p.held.smoke_picked, p.held.smoke_looked])));
+  const cornerPress = (await post('/api/blueprints/pressed', { name: 'smoke words', number: 1, button: 'By power', row: 'corner' })).json() as { started: number };
+  check('  ...but not one in the corner, for those that hear a row', cornerPress.started === 0, JSON.stringify(cornerPress));
+  check('  ...nor one on another picture, or nothing', ((await post('/api/blueprints/pressed', { name: 'others', number: 1, button: 'By power' })).json() as { started: number }).started === 0 && (await post('/api/blueprints/pressed', { name: 'smoke words', number: 0, button: 'x' })).statusCode === 400);
+  for (const name of ['smoke long', 'smoke take']) {
+    await post('/api/blueprints/pressed', { name, number: 1, button: 'x' });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const tookOver = await heldNow();
+  check('"Stop my other runs" ends what another box started, and not itself', tookOver.smoke_took === 'took' && tookOver.smoke_late === undefined, JSON.stringify(tookOver));
+  for (const v of ['smoke_pressed', 'smoke_one', 'smoke_took']) await app.inject({ method: 'DELETE', url: `/api/blueprints/variables/${v}` });
+  for (const v of ['smoke_word', 'smoke_keep', 'smoke_used']) await app.inject({ method: 'DELETE', url: `/api/blueprints/variables/${v}` });
+  for (const l of ['smoke_keepers', 'smoke_clearers', 'smoke_spell', 'smoke_ways']) await app.inject({ method: 'DELETE', url: `/api/blueprints/lists/${l}` });
+  await app.inject({ method: 'DELETE', url: '/api/blueprints/lists/smoke_words' });
+  await app.inject({ method: 'PATCH', url: '/api/settings', payload: { noticeActivity: false } });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const readBlind = (await app.inject({ method: 'GET', url: '/api/blueprints' })).json() as { lists: Array<{ name: string }> };
+  check('with "notice what I am doing" switched off, what was read is forgotten', !readBlind.lists.some((l) => l.name.startsWith('smoke_')), JSON.stringify(readBlind.lists));
+  await app.inject({ method: 'PATCH', url: '/api/settings', payload: { noticeActivity: true } });
+  clearInterval(readAlive);
+  await app.inject({ method: 'DELETE', url: '/api/blueprints/variables/smoke_letters' });
+  await app.inject({ method: 'DELETE', url: `/api/blueprints/${readBp.id}` });
+  await app.inject({ method: 'DELETE', url: `/api/blueprints/${picBp.id}` });
 
   /*
    * A Variable box says where its variable starts, so "Add" to one nobody has
@@ -2752,6 +3015,14 @@ console.log('\nThe desktop app, from the app');
   check('  ...and the download needs a ticket', noTicket.statusCode === 403, `${noTicket.statusCode}`);
   const madeUp = await app.inject({ method: 'GET', url: '/download/desktop-app?ticket=not-a-real-one' });
   check('  ...that it issued', madeUp.statusCode === 403, `${madeUp.statusCode}`);
+  const offered = about.json() as { downloads?: Record<string, { ready: boolean }>; here?: { hostPc: boolean; agent: unknown } };
+  check(
+    '  ...for Windows and for Linux, and says what the asking machine runs',
+    typeof offered.downloads?.windows?.ready === 'boolean' && typeof offered.downloads?.linux?.ready === 'boolean' && typeof offered.here?.hostPc === 'boolean',
+    about.body.slice(0, 160)
+  );
+  const wrongKind = await app.inject({ method: 'POST', url: '/api/desktop-app/ticket', payload: { kind: 'macos' } });
+  check('  ...and refuses a kind it does not have', wrongKind.statusCode === 400, `${wrongKind.statusCode}`);
 }
 
 console.log('\nYour wording, from edit mode');

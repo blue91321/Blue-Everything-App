@@ -15,17 +15,25 @@
  *   failed and then un-failed. It is held until `ids` changes.
  * - **A drag that ends where it started writes nothing.**
  *
+ * - **Held near the top or bottom of the screen, the page scrolls**, so a long
+ *   list can be crossed in one drag (2026-12-22).
+ *
  * Where the pointer is, is found from the items' own boxes rather than a row
  * height, so it works for rows of different heights and for a grid: the item
  * under the pointer, or failing that the nearest one.
  */
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 
+/** How near the edge of the screen starts a scroll, in pixels: past the manga screen's tab bar. */
+const EDGE = 80;
+
 export function useReorder(ids: readonly string[], onCommit: (next: string[]) => void, disabled = false) {
   const [draft, setDraft] = useState<string[] | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const items = useRef(new Map<string, HTMLElement>());
   const order = draft ?? [...ids];
+  /** Where the pointer was last, once it has moved. */
+  const pointer = useRef<{ x: number; y: number } | null>(null);
 
   const key = JSON.stringify(ids);
   useEffect(() => {
@@ -52,6 +60,35 @@ export function useReorder(ids: readonly string[], onCommit: (next: string[]) =>
     return best;
   };
 
+  /** Put the dragged item where the pointer is. */
+  const follow = (id: string, x: number, y: number) =>
+    setDraft((had) => {
+      const current = had ?? [...ids];
+      const from = current.indexOf(id);
+      const to = indexAt(x, y, current);
+      if (from < 0 || to < 0 || to === from) return had;
+      const next = [...current];
+      next.splice(to, 0, next.splice(from, 1)[0]!);
+      return next;
+    });
+
+  // A timer rather than an event: a pointer held still at the edge sends none. It runs only during a drag.
+  useEffect(() => {
+    if (!dragging) return;
+    const timer = setInterval(() => {
+      const at = pointer.current;
+      if (!at) return;
+      const below = at.y - (window.innerHeight - EDGE);
+      const by = at.y < EDGE ? (at.y - EDGE) / 8 : below > 0 ? below / 8 : 0;
+      if (!by) return;
+      const before = window.scrollY;
+      window.scrollBy({ top: by, behavior: 'instant' });
+      if (window.scrollY !== before) follow(dragging, at.x, at.y);
+    }, 16);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dragging]);
+
   /** The ref for an item, so its box can be measured. */
   const item = (id: string) => (el: HTMLElement | null) => {
     if (el) items.current.set(id, el);
@@ -73,18 +110,14 @@ export function useReorder(ids: readonly string[], onCommit: (next: string[]) =>
       } catch {
         // Moves over the grip itself still arrive.
       }
+      pointer.current = null;
       setDraft([...order]);
       setDragging(id);
     },
     onPointerMove: (e: PointerEvent<HTMLElement>) => {
       if (dragging !== id) return;
-      const current = draft ?? [...ids];
-      const from = current.indexOf(id);
-      const to = indexAt(e.clientX, e.clientY, current);
-      if (to < 0 || to === from) return;
-      const next = [...current];
-      next.splice(to, 0, next.splice(from, 1)[0]!);
-      setDraft(next);
+      pointer.current = { x: e.clientX, y: e.clientY };
+      follow(id, e.clientX, e.clientY);
     },
     onPointerUp: () => {
       if (dragging !== id) return;

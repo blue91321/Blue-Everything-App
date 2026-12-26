@@ -67,6 +67,23 @@ async function run(): Promise<void> {
     writeFileSync(resolve(work, `${who}-data`, 'profile.json'), JSON.stringify({ name }));
   }
 
+  // Two rated series on A, one of them on a hidden shelf.
+  writeFileSync(
+    resolve(work, 'a-data', 'manga.json'),
+    JSON.stringify({
+      libraries: [{ id: 'shown', name: 'Shown' }, { id: 'away', name: 'Away', hidden: true }],
+      series: [['Rated Openly', 8, 'shown'], ['Rated Quietly', 9, 'away']].map(([title, rating, shelf], i) => ({
+        id: `rated-${i}`, title, rating, libraries: [shelf], muId: null, source: null, sourceChapter: null, latestChapter: null,
+        readChapters: [], readLog: [], altTitles: [], origin: null, addedAt: 1,
+      })).concat([{
+        // The kept series itself, followed here, so hiding its shelf is about the Local collection too.
+        id: 'followed', title: 'Peer Check Series', rating: undefined as never, libraries: ['shown'], muId: null,
+        source: { adapter: 'suwayomi', mangaId: '990000777', sourceName: 'Check source', title: 'Peer Check Series' } as never,
+        sourceChapter: null, latestChapter: null, readChapters: [], readLog: [], altTitles: [], origin: null, addedAt: 1,
+      }]),
+    })
+  );
+
   const children: ChildProcess[] = [];
   const start = (name: string, port: number) =>
     new Promise<void>((ready, fail) => {
@@ -116,6 +133,17 @@ async function run(): Promise<void> {
     check('B knows what A shares: collection, copying, catalogue; not ratings', bLinks[0]?.theirs?.share.collection === true && bLinks[0]?.theirs?.share.ratings === false);
     check('A was given no key in what the screen shows', !JSON.stringify(onA.body).includes('"key"'));
 
+    // Each side's half of "does it work both ways": when the other's key was last used here (`seenAt`).
+    const aSeen = (onA.body.links as Array<{ seenAt?: number | null }>)[0]?.seenAt;
+    check('A sees that B has reached it', typeof aSeen === 'number', `${aSeen}`);
+    let bSeen: unknown = null;
+    for (let i = 0; i < 20 && typeof bSeen !== 'number'; i++) {
+      // A asks B back a moment after answering the link (`checkPeer` on a timer).
+      await new Promise((r) => setTimeout(r, 250));
+      bSeen = ((await ask(b, '/api/peers')).body.links as Array<{ seenAt?: number | null }>)[0]?.seenAt;
+    }
+    check('B sees that A has reached it back', typeof bSeen === 'number', `${bSeen}`);
+
     console.log('\nwhat a linked server’s key reaches');
     // The key A holds for B is in A's data; read it the way A's server does.
     const keyForB = readKeyOf(work, 'a');
@@ -134,6 +162,10 @@ async function run(): Promise<void> {
 
     console.log('\nreading A’s collection from B');
     const bId = bLinks[0]!.id;
+    const remember = await ask(b, '/api/manga/browse/source', { method: 'PUT', body: { id: `peer:${bId}` } });
+    check('Browse can remember A as where to browse from', remember.status === 200 && remember.body.selected === `peer:${bId}`, JSON.stringify(remember.body));
+    const notLinked = await ask(b, '/api/manga/browse/source', { method: 'PUT', body: { id: 'peer:deadbeef' } });
+    check('but not a server that is not linked', notLinked.status === 404, `${notLinked.status}`);
     const peers = await ask(b, '/api/manga/peers');
     check('B lists A as sharing its collection', (peers.body.peers as Array<{ collection: boolean }>)[0]?.collection === true, JSON.stringify(peers.body).slice(0, 160));
     const coll = await ask(b, `/api/manga/peers/${bId}/collection`);
@@ -203,6 +235,30 @@ async function run(): Promise<void> {
     check('with no Suwayomi id in it', !JSON.stringify(catalogue.body).includes('555'));
     const ratings = await ask(a, '/api/peer/manga/ratings', { token: readKeyOf(work, 'b') });
     check('ratings, now shared, answer', ratings.status === 200 && Array.isArray(ratings.body.ratings), `${ratings.status}`);
+    const told = async () => (((await ask(a, '/api/peer/manga/ratings', { token: readKeyOf(work, 'b') })).body.ratings ?? []) as Array<{ rating: number }>).map((r) => r.rating).join();
+    check('  ...without the series on a hidden shelf', (await told()) === '8', await told());
+    await ask(a, '/api/manga/collection-rules', { method: 'PUT', body: { shareHiddenRatings: true } });
+    check('  ...until that is switched on', (await told()) === '8,9', await told());
+    await ask(a, '/api/manga/collection-rules', { method: 'PUT', body: { shareHiddenRatings: false } });
+    await ask(a, '/api/manga/libraries/shown', { method: 'PATCH', body: { hidden: true } });
+    check('  ...and hiding a shelf takes its ratings back', (await told()) === '', await told());
+
+    // The same shelf holds a kept series: gone from the list, and refused by number too, not only unlisted.
+    const seen = async () => {
+      const as = { token: readKeyOf(work, 'b') };
+      const q = 'manga=990000777&chapter=990000777001';
+      const listed = (((await ask(a, '/api/peer/manga/collection', as)).body.series ?? []) as Array<{ title: string }>).map((s) => s.title).join();
+      const chapters = (await ask(a, '/api/peer/manga/collection/chapters?manga=990000777', as)).status;
+      const pages = (await ask(a, `/api/peer/manga/collection/pages?${q}`, as)).status;
+      const page = (await ask(a, `/api/peer/manga/collection/page?${q}&p=${encodeURIComponent('/api/v1/manga/990000777/chapter/1/page/0')}`, as)).status;
+      const counted = ((await ask(a, '/api/peer/manga/catalogue', as)).body.copies as unknown[]).length;
+      return `${listed} ${chapters} ${pages} ${page} ${counted}`;
+    };
+    const away = await seen();
+    check('  ...and its series out of the Local collection and the catalogue', away === 'Whole Series 404 404 404 0', away);
+    await ask(a, '/api/manga/collection-rules', { method: 'PUT', body: { shareHiddenCollection: true } });
+    const back = await seen();
+    check('  ...until that is switched on', back === 'Peer Check Series,Whole Series 200 200 200 1', back);
     await ask(a, `/api/peers/${aId}`, { method: 'PATCH', body: { share: { catalogue: false, ratings: false } } });
     const offCat = await ask(a, '/api/peer/manga/catalogue', { token: readKeyOf(work, 'b') });
     const offRat = await ask(a, '/api/peer/manga/ratings', { token: readKeyOf(work, 'b') });

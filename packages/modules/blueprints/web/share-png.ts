@@ -21,7 +21,7 @@ const SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 
 export interface Shared {
   name: string;
-  graph: { nodes: unknown[]; wires: unknown[] };
+  graph: { nodes: unknown[]; wires: unknown[]; frames?: unknown[] };
 }
 
 const CRC_TABLE = (() => {
@@ -114,7 +114,7 @@ export function blueprintIn(bytes: Uint8Array): Shared {
 
 /** A blueprint from the JSON a picture or a code carries, checked for its shape only. */
 function sharedFrom(text: Uint8Array, damaged: string): Shared {
-  let parsed: { format?: unknown; name?: unknown; graph?: { nodes?: unknown; wires?: unknown } };
+  let parsed: { format?: unknown; name?: unknown; graph?: { nodes?: unknown; wires?: unknown; frames?: unknown } };
   try {
     parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(text));
   } catch {
@@ -124,7 +124,7 @@ function sharedFrom(text: Uint8Array, damaged: string): Shared {
     throw new Error(damaged);
   }
   const name = typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim().slice(0, 80) : 'Shared blueprint';
-  return { name, graph: { nodes: parsed.graph.nodes, wires: parsed.graph.wires } };
+  return { name, graph: { nodes: parsed.graph.nodes, wires: parsed.graph.wires, ...(Array.isArray(parsed.graph.frames) ? { frames: parsed.graph.frames } : {}) } };
 }
 
 /* ---- As text, for the clipboard ------------------------------------------- */
@@ -156,7 +156,10 @@ export async function fromCode(text: string): Promise<Shared> {
     throw new Error(damaged);
   }
   if (found[1] === '1') {
-    const opened = await squeeze(bytes, 'inflate').catch(() => null);
+    const opened = await squeeze(bytes, 'inflate').catch((error: unknown) => {
+      if (error instanceof TooBig) throw error;
+      return null;
+    });
     if (!opened) throw new Error(damaged);
     bytes = opened;
   }
@@ -172,8 +175,29 @@ async function squeeze(bytes: Uint8Array, way: 'deflate' | 'inflate'): Promise<U
     return null;
   }
   const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new Stream('deflate-raw'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  // Counted as it comes: a few KB of code can open into gigabytes, and it may be from anybody.
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (const reader = stream.getReader(); ; ) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (way === 'inflate' && size > MAX_TEXT) {
+      await reader.cancel();
+      throw new TooBig('That blueprint is too big.');
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
 }
+
+class TooBig extends Error {}
 
 function base64url(bytes: Uint8Array): string {
   let s = '';

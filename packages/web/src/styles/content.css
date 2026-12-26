@@ -240,6 +240,29 @@ section > h2 {
   }
 }
 
+/* A date that may be emptied (controls.tsx): the field and its ✕ stay together when a row wraps. */
+.optional-date {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+
+/* Not the 100% every field gets: beside its button, and wide enough that an
+   empty one on iOS (which draws no placeholder) is still something to tap. */
+.optional-date input {
+  width: auto;
+  min-width: 9.5rem;
+  max-width: 100%;
+}
+
+.optional-date .btn {
+  padding: 4px 8px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
 /* Step-by-step device instructions. */
 .guide ol {
   margin: 0;
@@ -304,6 +327,15 @@ section > h2 {
 .grow {
   flex: 1;
   min-width: 0;
+}
+
+/* The backstop for the rule above: a growing column in a row keeps room for a
+   few words whatever sits beside it. `min-width: 0` is what lets a long name
+   truncate, and it is also what let a 100%-wide checkbox, then a dropdown,
+   take a name's whole width until it wrapped a letter a line (controls.css
+   has both stories). Six characters still truncates; it never reaches one. */
+.row > .grow {
+  min-width: min(6rem, 100%);
 }
 
 .title {

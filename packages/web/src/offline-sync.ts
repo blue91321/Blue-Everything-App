@@ -51,6 +51,7 @@ export const HAPPENED_AT = 'x-happened-at';
 const NEVER_KEPT = [
   /^\/api\/vault\b/, // decrypted secrets are never written to a browser cache
   /^\/api\/events\b/,
+  /^\/api\/restart\b/, // asked while waiting for the app to come back: a kept answer would say it has
   /^\/api\/integrations\b/, // who is online, stale, is a lie with a coloured dot
   /^\/api\/voice\b/,
   /^\/api\/code\b/, // the files change under it, and one is half a megabyte

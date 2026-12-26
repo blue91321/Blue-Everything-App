@@ -189,7 +189,7 @@ export function ReaderSettings({
             {refetchNote && <div className="meta">{refetchNote}</div>}
           </>
         )}
-        {kept && onReplace && (
+        {kept && !kept.deleted && onReplace && (
           <>
             <div className="meta" style={{ marginTop: 12 }}>
               Cut short or broken? The Local collection keeps this chapter with {kept.pages} page{kept.pages === 1 ? '' : 's'}.

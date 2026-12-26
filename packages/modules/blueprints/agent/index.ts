@@ -1,8 +1,9 @@
 /**
  * Blueprints, on the PC: hear the hotkeys a blueprint starts from, and do the
  * few things a blueprint does that only the PC can: press keys, open a
- * website, press a media key, start a game, and show a popup or ask a
- * question in it. Nothing else.
+ * website, press a media key, start a game, show a popup or ask a question in
+ * it, take pictures of a window and show them, and read what one says. Nothing
+ * else.
  *
  * The blueprint itself runs on the server, which cannot see a keyboard and is
  * meant to move to Docker where there is none. So this half asks the server,
@@ -22,6 +23,9 @@ import { designWav, localSoundPath } from '../web/sound-design.js';
 import type { TimelineBar } from '../web/keys.js';
 import { isHeld, playTimeline, press } from './keys.js';
 import { launch, openUrl, pressMediaKey } from './machine.js';
+import { differenceOf, drawArea, forgetPicture, stopDrawing, keepDifferent, placeBox, showPicture, takeNamed, whenPlaced, whenPressed, writePicture, type PlaceOptions, type DrawOptions, type ShowOptions, type TakeOptions, type WriteOptions } from './pictures.js';
+import { readText, stopReading, type ReadOptions } from './reading.js';
+import { findWords, stopFinding, type FindOptions } from './word-file.js';
 import { createWatcher, type Watched } from './watch.js';
 import { getForegroundWindow } from '../../../agent/src/win32.js';
 
@@ -44,7 +48,18 @@ type Task =
   | { id: string; do: 'sound'; fields: Record<string, string | number> }
   | { id: string; do: 'sound-file'; path: string; volume?: number }
   | { id: string; do: 'ask'; ask: string; title: string; body: string; placeholder: string; color: string; seconds: number }
-  | { id: string; do: 'unask'; ask: string };
+  | { id: string; do: 'unask'; ask: string }
+  | ({ id: string; do: 'picture-take' } & TakeOptions)
+  | { id: string; do: 'picture-keep'; a: string; b: string; into: string; add: boolean }
+  | { id: string; do: 'picture-differ'; a: string; b: string }
+  | ({ id: string; do: 'picture-show' } & ShowOptions)
+  | ({ id: string; do: 'picture-box' } & PlaceOptions)
+  | { id: string; do: 'picture-forget'; name: string }
+  | ({ id: string; do: 'picture-write' } & WriteOptions)
+  | ({ id: string; do: 'read-text' } & ReadOptions)
+  | ({ id: string; do: 'find-words' } & FindOptions)
+  | ({ id: string; do: 'draw-area' } & DrawOptions)
+  | { id: string; do: 'draw-stop' };
 
 interface Answer {
   version: string;
@@ -91,6 +106,14 @@ async function perform(task: Task, checkNow: () => void): Promise<boolean | numb
     return playSoundFile(path, task.volume ?? 100);
   }
   if (task.do === 'held') return isHeld(task.keys);
+  if (task.do === 'picture-take') return takeNamed(task);
+  if (task.do === 'picture-write') return writePicture(task);
+  if (task.do === 'picture-keep') return keepDifferent(task);
+  if (task.do === 'picture-differ') return differenceOf(task.a, task.b);
+  if (task.do === 'picture-show') return showPicture(task);
+  if (task.do === 'picture-box') return placeBox(task);
+  if (task.do === 'picture-forget') return forgetPicture(task.name);
+  if (task.do === 'draw-stop') return stopDrawing();
   /*
    * "Only into": pressed only with one of these in front, asked now rather
    * than by the server, whose idea of the window in front is a heartbeat old.
@@ -151,6 +174,20 @@ export function startBlueprints(
       .catch((error: Error) => log(`blueprints: could not report ${keys}: ${error.message}`));
   });
 
+  // Where a picture's box was dragged to, kept by the server for after a restart. Nothing of the picture.
+  whenPlaced((name, place) => {
+    void client
+      .send('/api/blueprints/picture-place', { method: 'POST', body: JSON.stringify({ name, place }) })
+      .catch((error: Error) => log(`blueprints: could not keep where the box was put: ${error.message}`));
+  });
+
+  // A button on a picture of words. What it does is the server's to know.
+  whenPressed((name, { text: button, number, row }, right) => {
+    void client
+      .send('/api/blueprints/pressed', { method: 'POST', body: JSON.stringify({ name, number, button, row, ...(right ? { right } : {}) }) })
+      .catch((error: Error) => log(`blueprints: could not report "${button}": ${error.message}`));
+  });
+
   const rest = (ms: number) =>
     new Promise<void>((resolve) => {
       resting = setTimeout(resolve, ms);
@@ -199,6 +236,21 @@ export function startBlueprints(
               .catch((error: Error) => log(`blueprints: could not send an answer back: ${error.message}`));
             continue;
           }
+          /*
+           * Reading a window or a word file can take a second or two the first
+           * time, and no press waits for it either. What it found goes back the same way.
+           */
+          if (task.do === 'read-text' || task.do === 'find-words' || task.do === 'draw-area') {
+            void Promise.resolve()
+              .then(async () => (task.do === 'find-words' ? findWords(task) : task.do === 'draw-area' ? { drawn: await drawArea(task) } : { items: await readText(task) }))
+              .then(
+                (found) => ({ ...found, id: task.id }),
+                (error: Error) => ({ id: task.id, error: error.message })
+              )
+              .then((body) => client.send('/api/blueprints/read', { method: 'POST', body: JSON.stringify(body) }))
+              .catch((error: Error) => log(`blueprints: could not send back what was read: ${error.message}`));
+            continue;
+          }
           try {
             const value = await perform(task, checkNow);
             done.push(typeof value === 'boolean' || typeof value === 'number' ? { id: task.id, value } : { id: task.id });
@@ -224,6 +276,10 @@ export function startBlueprints(
       if (resting) clearTimeout(resting);
       hotkeys?.destroy();
       watcher.stop();
+      forgetPicture();
+      stopDrawing();
+      stopReading();
+      stopFinding();
     },
   };
 }

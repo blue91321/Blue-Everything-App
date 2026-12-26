@@ -19,6 +19,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { dataDir, writeFileAtomic } from '@everything/server/module-api';
+import type { Station } from './driving.js';
+import { cleanCosts, type CostSettings, type Mode, type Option } from './journeys.js';
+import type { Spot } from './plan.js';
+import { upgradeJourney } from './stops.js';
 
 export const STORE_FILE = join(dataDir, 'trips.json');
 
@@ -111,6 +115,55 @@ export interface TaskLinks {
   leave: TaskLink;
 }
 
+/**
+ * Getting from one place to another (2026-11-29): where it starts, the stops
+ * and flights on the way, and where it ends. `via` is what was asked for;
+ * `stops` and `sections` are made from it (`stops.ts`): a section is the
+ * stretch between two stops, and a flight is a section of its own, between
+ * its two airports. Looked up when added or when Look again is pressed, and
+ * kept, since the services asked are volunteers' (`roads.ts`).
+ */
+export type ViaItem = { spot: Spot } | { flightId: string };
+
+/** One stretch of a journey: the ways found for it and the one picked, or a flight on the trip. */
+export interface Section {
+  /** A flight on the trip. Nothing is looked up for it; its times are the flight's. */
+  flightId: string | null;
+  options: Option[];
+  /** The option picked, drawn on the map and reminded about. */
+  chosen: string | null;
+  /** Along the drive: gas stations or chargers, by the car. */
+  stations: Station[];
+  /** Near the stretch's end; null when it is a home and parking was not asked for anyway. */
+  parking: Station[] | null;
+  residential: boolean | null;
+  parkingAnyway: boolean;
+  /** What could not be found, one line a way. */
+  problems: string[];
+}
+
+export interface Journey {
+  id: string;
+  /** Where it starts, the stops on the way (airports included), and where it ends. At least two. */
+  stops: Spot[];
+  /** Between each stop and the next: one fewer than `stops`. */
+  sections: Section[];
+  /** The stops and flights between the two ends, as asked for. */
+  via: ViaItem[];
+  /** Leave at this time, or arrive by it. Null is no time: looked up as leaving now, and no reminder. A flight's times win. */
+  at: number | null;
+  arriveBy: boolean;
+  modes: Mode[];
+  vehicle: 'gas' | 'electric';
+  prefer: 'time' | 'cost';
+  fetchedAt: number;
+  /** A "Leave for …" task at the first stretch's departure. */
+  reminder: boolean;
+  task: TaskLink;
+  /** The journey this one is the way back from. */
+  returnOf: string | null;
+}
+
 export interface Trip {
   id: string;
   name: string;
@@ -121,6 +174,8 @@ export interface Trip {
   flights: Flight[];
   places: Place[];
   checklist: ChecklistItem[];
+  /** Absent from a file older than journeys; read as none. */
+  journeys?: Journey[];
   createdAt: number;
 }
 
@@ -145,6 +200,10 @@ export interface Store {
   /** RapidAPI key for AeroDataBox. Never sent to a browser. */
   apiKey: string | null;
   usage: { month: string; calls: number };
+  /** What driving costs, for comparing journeys. */
+  costs: CostSettings;
+  /** Each airport's terminal, by IATA code, asked of the map once (`pickTerminal`). Null: the map has none. */
+  terminals: Record<string, { lat: number; lon: number } | null>;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -157,7 +216,7 @@ export const DEFAULT_SETTINGS: Settings = {
   monthlyBudget: 250,
 };
 
-const EMPTY: Store = { trips: [], settings: DEFAULT_SETTINGS, apiKey: null, usage: { month: '', calls: 0 } };
+const EMPTY: Store = { trips: [], settings: DEFAULT_SETTINGS, apiKey: null, usage: { month: '', calls: 0 }, costs: cleanCosts(undefined), terminals: {} };
 
 export class StoreUnreadable extends Error {}
 
@@ -194,13 +253,15 @@ export function read(): Store {
     );
   }
   return {
-    trips: Array.isArray(parsed.trips) ? parsed.trips : [],
+    trips: Array.isArray(parsed.trips) ? parsed.trips.map((t) => ({ ...t, journeys: (t.journeys ?? []).map(upgradeJourney) })) : [],
     settings: cleanSettings(parsed.settings),
     apiKey: typeof parsed.apiKey === 'string' && parsed.apiKey.trim() ? parsed.apiKey.trim() : null,
     usage:
       parsed.usage && typeof parsed.usage.month === 'string' && typeof parsed.usage.calls === 'number'
         ? parsed.usage
         : { month: '', calls: 0 },
+    costs: cleanCosts(parsed.costs),
+    terminals: parsed.terminals && typeof parsed.terminals === 'object' ? parsed.terminals : {},
   };
 }
 

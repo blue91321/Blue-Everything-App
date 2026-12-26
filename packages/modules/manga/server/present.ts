@@ -7,7 +7,8 @@
  * nobody looks at twice.
  */
 import { chapterValue, worthPolling } from './identity.js';
-import { isPutAway, type Series, type Store } from './library.js';
+import type { Series, Store } from './library.js';
+import { isPutAway } from './shelves.js';
 import { seriesUrl } from './releases.js';
 
 export type SeriesSummary = {

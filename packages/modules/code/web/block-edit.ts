@@ -52,7 +52,7 @@ export function indentUnit(text: string): string {
 }
 
 /** Only spaces and comments: what may follow a block on its last line. */
-const quiet = (rest: string) => /^\s*(?:\/\/.*|\/\*.*?\*\/\s*)*\r?$/.test(rest);
+const quiet = (rest: string) => /^\s*(?:\/\*(?:(?!\*\/).)*\*\/\s*)*(?:\/\/.*)?$/.test(rest);
 
 /** The whole lines `block` stands on, or null when it shares a line with other code. */
 export function extentOf(text: string, block: Block): Extent | null {

@@ -96,3 +96,260 @@
 .trips .btn.danger {
   color: var(--danger);
 }
+
+/* ---- the map, bigger, and what is on it (2026-11-29) ---- */
+
+.trips-map.big {
+  height: min(82vh, 900px);
+}
+
+/* The layer switcher's colour keys, matching the stops' fixed colours in TripMap.tsx. */
+.trips-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  margin: 0 6px 0 2px;
+  vertical-align: -1px;
+  border: 1px solid #fff;
+}
+:root[data-theme='dark'] .trips-map .leaflet-control-layers,
+:root[data-theme='dark'] .trips-map .leaflet-popup-content-wrapper,
+:root[data-theme='dark'] .trips-map .leaflet-popup-tip {
+  background: var(--surface-raised);
+  color: var(--text);
+}
+.trips-map .leaflet-control-layers label {
+  margin: 2px 0;
+}
+
+/* A stop's card on the map. */
+.trips-stop {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.85rem;
+}
+.trips-stop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 6px;
+}
+.trips-stop-actions a {
+  color: var(--accent);
+}
+
+/* ---- journeys ---- */
+
+/* To, with the swap beside it. From and the stops sit above it, one under another. */
+.trips-journey-to {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  margin-top: 8px;
+}
+.trips-journey-to > .trips-spot {
+  flex: 1;
+}
+.trips-spot {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.trips-spot select {
+  width: 100%;
+  min-width: 0;
+}
+
+/* Fastest | Cheapest, as one control. */
+.trips-prefer {
+  display: inline-flex;
+}
+.trips-prefer .btn {
+  border-radius: 0;
+}
+.trips-prefer .btn:first-child {
+  border-radius: var(--radius) 0 0 var(--radius);
+}
+.trips-prefer .btn:last-child {
+  border-radius: 0 var(--radius) var(--radius) 0;
+  margin-left: -1px;
+}
+.trips-prefer .btn.on {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+
+/* Each way, as a choice. */
+.trips-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.trips-option {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  cursor: pointer;
+}
+.trips-option.on {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+@media (hover: hover) {
+  .trips-option:hover {
+    background: var(--surface-raised);
+  }
+}
+.trips-legs {
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+/* The way picked, a leg at a time, with a dot in each line's colour. */
+.trips-leg-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.trips-leg-list li {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  min-width: 0;
+}
+.trips-leg-list li > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.trips-leg-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  margin-top: 5px;
+  background: var(--muted);
+}
+
+/* What is along a drive and at its end. */
+.trips-drive {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.trips-stops {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.trips-stops .trips-place {
+  display: block;
+  font-size: 0.9rem;
+  padding: 2px 0;
+}
+strong.warn {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.trips-picked {
+  margin-top: 8px;
+}
+
+/* ---- stops, flights and the way back (2026-11-29) ---- */
+
+/* The stops and flights between From and To, each with earlier, later and out. */
+.trips-via {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0 0 0 12px;
+  border-left: 2px dashed var(--border);
+  display: grid;
+  gap: 6px;
+}
+.trips-via-row {
+  display: flex;
+  gap: 6px;
+  align-items: flex-end;
+  min-width: 0;
+}
+.trips-via-flight {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+}
+.trips-flights-pick,
+.trips-back {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+}
+.trips-flights-pick {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+/* One stretch of a journey with stops: numbered, so the map and the list agree. */
+.trips-stretch {
+  margin-top: 10px;
+}
+.trips-stretch + .trips-stretch {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.trips-stretch-head {
+  font-weight: 600;
+  margin-bottom: 4px;
+  overflow-wrap: anywhere;
+}
+.trips-stretch-number {
+  display: inline-grid;
+  place-items: center;
+  width: 1.4em;
+  height: 1.4em;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 0.8em;
+  margin-right: 4px;
+}
+.trips-badge {
+  display: inline-block;
+  padding: 0 6px;
+  margin-right: 6px;
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  font-size: 0.8em;
+  font-weight: 500;
+}
+.trips-looking {
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  border: 1px dashed var(--accent);
+}

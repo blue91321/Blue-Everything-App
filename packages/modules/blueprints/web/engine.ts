@@ -1,7 +1,7 @@
 /**
  * What a blueprint is, and how a run goes through it.
  *
- * Imports only the catalogue, which imports only `keys.ts`, so this is plain
+ * Imports only files that end in no imports, the catalogue and the like, so this is plain
  * logic the server runs and `blueprints-check` tests: a run is handed an
  * `Effects` that does the real asking and doing, and a test hands it one that
  * writes down what it was asked.
@@ -26,6 +26,7 @@
  * reads a Wait's minutes the same way whether they were typed or wired.
  */
 import { fieldPort, fieldShown, fieldValue, gate, GATES, inputsOf, letterPort, outputsOf, specOf, type NodeSpec } from './catalogue.js';
+import { itemWords, setItem, type ListItem } from './lists.js';
 import { asNumber, evaluate, formatNumber, lettersOf, MathError, parseMath, variableName } from './maths.js';
 import { shapeFromBeep, soundShapeText } from './sound-design.js';
 
@@ -37,6 +38,8 @@ export interface GraphNode {
   fields: Record<string, string | number>;
   /** A colour of your own for its head, `#rrggbb`, only to find it by on the board. */
   color?: string;
+  /** Drawn as its head and ways out only, to make room on a big board. Nothing a run reads. */
+  folded?: true;
 }
 
 /**
@@ -51,9 +54,27 @@ export interface Wire {
   port?: string;
 }
 
+/**
+ * A labeled box drawn behind some boxes, to group them on the board
+ * ("quests", "full clear"). Nothing a run reads: which boxes are in one is
+ * only where they sit, worked out when it is dragged.
+ */
+export interface Frame {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** `#rrggbb`, or none for the board's own. */
+  color?: string;
+}
+
 export interface Graph {
   nodes: GraphNode[];
   wires: Wire[];
+  /** Only on a graph that has any, so one without stays as it was saved. */
+  frames?: Frame[];
 }
 
 export interface Blueprint {
@@ -105,8 +126,12 @@ export interface Effects {
   act(node: GraphNode, spec: NodeSpec): Promise<string | { said: string; pin: string }>;
   /** A variable's value, for a `{word}` the run itself does not give. */
   variable?(name: string): number | string | undefined;
+  /** A list by its name, or undefined when there is none. Throws for a box that names none. */
+  list?(node: GraphNode): { name: string; items: ListItem[] | undefined };
   /** The gap between a repeat's goes. Throws `RunStopped` if the run is stopped meanwhile. */
   pause?(ms: number): Promise<void>;
+  /** Asked at each go of a list: lets everything else have a turn, if this has gone on for a while. */
+  breathe?(): Promise<void> | undefined;
   /** Asked between one box and the next; throws `RunStopped` once the run has been stopped. */
   alive?(): void;
   /**
@@ -125,10 +150,15 @@ export interface Effects {
 }
 
 export const LIMITS = {
-  nodes: 200,
-  wires: 400,
-  /** Boxes in a row with no pause between them: past this it is a loop with no wait. */
-  steps: 50,
+  nodes: 400,
+  wires: 800,
+  frames: 60,
+  /**
+   * Boxes in a row with no pause between them: past this it is a loop with no wait.
+   * As many as a blueprint holds, since a path longer than that must have gone
+   * round; it was 50, which a long blueprint reached going straight through.
+   */
+  steps: 400,
   /** Steps written down for one run. A repeat's later goes are not, beyond its first few. */
   kept: 200,
   /** A repeat "until it is stopped" still ends somewhere. */
@@ -161,10 +191,36 @@ export function cleanGraph(raw: unknown): Graph {
     const given = upgradeFields(spec.type, node.fields);
     for (const f of spec.fields) fields[f.key] = fieldValue(f, given?.[f.key]);
     const color = typeof node.color === 'string' && /^#[0-9a-f]{6}$/i.test(node.color) ? node.color.toLowerCase() : undefined;
-    nodes.push({ id: node.id, type: spec.type, x: finite(node.x), y: finite(node.y), fields, ...(color ? { color } : {}) });
+    nodes.push({ id: node.id, type: spec.type, x: finite(node.x), y: finite(node.y), fields, ...(color ? { color } : {}), ...(node.folded === true ? { folded: true as const } : {}) });
     ids.add(node.id);
   }
-  return { nodes, wires: keepWires(nodes, givenWires) };
+  const frames = cleanFrames((input as { frames?: unknown }).frames);
+  return { nodes, wires: keepWires(nodes, givenWires), ...(frames.length ? { frames } : {}) };
+}
+
+/** A frame's label, place and size kept sensible, and those that are not frames dropped. */
+export function cleanFrames(raw: unknown): Frame[] {
+  if (!Array.isArray(raw)) return [];
+  const out: Frame[] = [];
+  const ids = new Set<string>();
+  for (const f of raw.slice(0, LIMITS.frames)) {
+    if (!f || typeof f !== 'object') continue;
+    const frame = f as Partial<Frame>;
+    if (typeof frame.id !== 'string' || !/^[\w-]{1,40}$/.test(frame.id) || ids.has(frame.id)) continue;
+    const color = typeof frame.color === 'string' && /^#[0-9a-f]{6}$/i.test(frame.color) ? frame.color.toLowerCase() : undefined;
+    const size = (value: unknown, least: number) => Math.max(least, Math.min(20_000, finite(value)));
+    out.push({
+      id: frame.id,
+      label: String(frame.label ?? '').replace(/\s+/g, ' ').trim().slice(0, 80),
+      x: finite(frame.x),
+      y: finite(frame.y),
+      w: size(frame.w, 160),
+      h: size(frame.h, 80),
+      ...(color ? { color } : {}),
+    });
+    ids.add(frame.id);
+  }
+  return out;
 }
 
 /**
@@ -180,6 +236,8 @@ function upgradeFields(type: string, raw: unknown): Record<string, unknown> | un
   if (type === 'play-sound' && (fields.sound === 'beep' || fields.sound === 'sweep')) {
     return { ...fields, sound: 'custom', shape: soundShapeText(shapeFromBeep(fields)) };
   }
+  // Small in a corner, for a few hours of 2026-12-16: a box to put anywhere.
+  if (type === 'picture-show' && ['tl', 'tr', 'bl', 'br'].includes(String(fields.show))) return { ...fields, show: 'box' };
   return fields;
 }
 
@@ -315,7 +373,7 @@ function asked(spec: NodeSpec): boolean {
  *
  * A wire can loop back, which is allowed, since "nudge, wait, check again" is
  * a real thing to want; what is not allowed is a loop with nothing pausing in
- * it. Fifty boxes in a row without a Wait or a repeat's gap ends the run as a
+ * it. `LIMITS.steps` boxes in a row without a Wait or a repeat's gap ends the run as a
  * failure that says so.
  *
  * `steps` is filled as it goes, so a run waiting halfway can be shown as far
@@ -397,7 +455,7 @@ export async function walk(
   });
 
   /** A `{word}` in a sum: the run's own words first, then the variables. */
-  const word = (name: string) => vars[name] ?? effects.variable?.(name);
+  const word = (name: string) => (Object.hasOwn(vars, name) ? vars[name] : effects.variable?.(name));
 
   /**
    * A sum worked out, with what went into it said: "a + b = 7 (a is 3, b is
@@ -483,7 +541,13 @@ export async function walk(
       note({ node: id, result: 'done', said: `{${name}} is ${formatNumber(value)}` });
       return value;
     }
-    if (raw.type !== 'random-number') return fail(id, 'Only a Random number, a Variable or a Math box has a number to give.');
+    if (raw.type === 'list-count') {
+      const { name, items } = await guarded(id, () => listOf(raw));
+      const many = items?.length ?? 0;
+      note({ node: id, result: 'done', said: items ? `"${name}" has ${many}` : `There is no list called "${name}" yet, so 0` });
+      return many;
+    }
+    if (raw.type !== 'random-number') return fail(id, 'Only a Random number, a Variable, a Math box or How many in a list has a number to give.');
     const node = await resolve(raw, seen);
     const range = randomRange(node.fields);
     if (!range) return fail(id, `There is no whole number between ${formatNumber(Number(node.fields.min))} and ${formatNumber(Number(node.fields.max))}.`);
@@ -533,6 +597,48 @@ export async function walk(
     const yes = gate(op, answers);
     const name = GATES.find((g) => g.id === op)?.label.split(':')[0] ?? op;
     return { yes, said: `${name} of ${parts.join(', ')}: ${yes ? 'yes' : 'no'}` };
+  }
+
+  function listOf(node: GraphNode): { name: string; items: ListItem[] | undefined } {
+    return effects.list?.(node) ?? { name: String(node.fields.list ?? ''), items: undefined };
+  }
+
+  /**
+   * Everything after "Each", once for each thing on the list as it was when it
+   * began, so a box inside that changes the list does not change how often it
+   * goes. Nothing pauses in it, so the count of boxes since a pause starts each
+   * go from where it stood: a wire from inside leading back here still ends as
+   * a loop, and a long list does not.
+   */
+  async function forEach(node: GraphNode, path: Path): Promise<void> {
+    const { name, items } = await guarded(node.id, () => listOf(node));
+    if (!items) fail(node.id, `There is no list called "${name}" yet: "Read text" or "Make a list" makes one.`);
+    const all = items!;
+    const step: Step = { node: node.id, result: 'done', said: all.length ? `${all.length} in "${name}"` : `"${name}" is empty` };
+    note(step);
+    const since = path.since;
+    // A list inside a list gives the outer one its words back.
+    const before = itemWords(vars);
+    const count = vars.count;
+    for (const [k, item] of all.entries()) {
+      await effects.breathe?.();
+      await guarded(node.id, () => effects.alive?.());
+      path.since = since;
+      setItem(vars, item);
+      vars.count = String(k + 1);
+      if (k >= SHOWN_GOES) quiet += 1;
+      try {
+        await followAll(node.id, 'each', path);
+      } finally {
+        if (k >= SHOWN_GOES) quiet -= 1;
+        effects.progress?.();
+      }
+    }
+    path.since = since;
+    for (const word of Object.keys(itemWords(vars))) delete vars[word];
+    Object.assign(vars, before);
+    if (count === undefined) delete vars.count;
+    else vars.count = count;
   }
 
   async function repeat(node: GraphNode, path: Path): Promise<void> {
@@ -632,6 +738,9 @@ export async function walk(
         note({ node: id, result: 'done', said: `${outs.length} ways out, one after another` });
         for (const out of outs) await followAll(id, out.id, path);
         at = null;
+      } else if (node.type === 'list-each') {
+        await forEach(node, path);
+        at = await onward(id, 'done', path);
       } else if (node.type === 'repeat') {
         await repeat(await resolve(node, new Set()), path);
         at = await onward(id, 'done', path);

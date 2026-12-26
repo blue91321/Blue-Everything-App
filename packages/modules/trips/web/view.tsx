@@ -14,16 +14,30 @@
  *
  * What a trip puts on your to-do list is listed under each flight and each
  * checklist item, so a task appearing on the Dashboard has a visible reason.
+ *
+ * Getting around (2026-11-29) is `Journeys.tsx`: driving, walking, public
+ * transport, flights and a mix, with stops and a way back, compared fastest
+ * or cheapest. Flights are a way to travel in a journey, ticked beside the
+ * others, so a road trip shows none; a flight no journey takes is listed
+ * under the journeys rather than hidden. The flight cards are `Flights.tsx`.
+ * The map is interactive: tap it to pick a spot, open a station or a car
+ * park for what it has, and make it bigger.
+ *
+ * The list has every trip on one map (`AllTripsMap`, 2026-11-30), each in
+ * the colour of the dot on its row, and a new trip is only a name.
  */
 import { useEffect, useState } from 'react';
 import { useNow } from '@app/clock';
 import { useAction, useAsync } from '@app/useAsync';
 import { popStep, pushStep } from '@app/view-history';
+import { OptionalDate } from '@app/controls';
+import { Editable } from '@app/ui-text';
 import type { FeatureViewProps } from '@app/features/index';
-import { TripMap } from './TripMap';
+import { AllTripsMap, TripMap, tripColour, tripHasMap } from './TripMap';
+import { CostsCard, Journeys, PickedSpot, type JourneyDraft } from './Journeys';
+import { FlightCard } from './Flights';
 import './trips.css';
 import {
-  dayAt,
   dayOf,
   fromNow,
   KIND_GLYPH,
@@ -31,11 +45,8 @@ import {
   spaced,
   statusIsBad,
   statusText,
-  timeAt,
   trips,
-  type Flight,
   type FoundPlace,
-  type LinkState,
   type PlaceKind,
   type Trip,
   type TripsState,
@@ -46,6 +57,7 @@ export default function Trips({ local, focus, onFocused }: FeatureViewProps) {
   const state = useAsync(() => trips.get());
   const [openId, setOpenId] = useState<string | null>(null);
   const [step, setStep] = useState<number | null>(null);
+  const [tab, setTab] = useState<TabId>('trips');
 
   function open(id: string) {
     setStep(pushStep(() => {
@@ -75,8 +87,44 @@ export default function Trips({ local, focus, onFocused }: FeatureViewProps) {
   const trip = data.trips.find((t) => t.id === openId);
   if (trip) return <TripPage trip={trip} data={data} onBack={close} onChanged={state.reload} />;
 
-  return <TripList data={data} local={local} onOpen={open} onChanged={state.reload} />;
+  return (
+    <section className="trips">
+      {/* No heading: the screen's own title already says Trips, and so does the first tab. */}
+      <div className="tabs" role="tablist" aria-label="Trips sections">
+        {TABS.map((entry) => (
+          <button key={entry.id} role="tab" className={`tab${tab === entry.id ? ' on' : ''}`} aria-selected={tab === entry.id} onClick={() => setTab(entry.id)}>
+            <Editable id={`tab:trips:${entry.id}`} fallback={entry.label} inButton />
+          </button>
+        ))}
+      </div>
+      {tab === 'trips' && <TripList data={data} onOpen={open} onChanged={state.reload} />}
+      {tab === 'notifications' && <RemindersCard data={data} onChanged={state.reload} />}
+      {tab === 'settings' && (
+        <>
+          <FlightStatusCard data={data} local={local} onChanged={state.reload} />
+          <CostsCard data={data} onChanged={state.reload} />
+          <div className="meta" style={{ marginTop: 16 }}>
+            Maps are OpenStreetMap's, and the tiles come from their servers as you look. Place searches, stations and parking go through
+            the PC to OpenStreetMap's Nominatim. Flight numbers and dates go to AeroDataBox only when a key is set.
+          </div>
+        </>
+      )}
+    </section>
+  );
 }
+
+/**
+ * Three tabs (2026-11-30), so the first is only the trips: the map of them all,
+ * a name box to add one, and the list. What a trip reminds you of is
+ * Notifications; the flight service, its budget and what driving costs are
+ * Settings. A trip's page has no tabs: it is one trip.
+ */
+type TabId = 'trips' | 'notifications' | 'settings';
+const TABS: Array<{ id: TabId; label: string }> = [
+  { id: 'trips', label: 'Trips' },
+  { id: 'notifications', label: 'Notifications' },
+  { id: 'settings', label: 'Settings' },
+];
 
 /* ---------------------------------------------------------------- */
 /* The list                                                           */
@@ -84,78 +132,82 @@ export default function Trips({ local, focus, onFocused }: FeatureViewProps) {
 
 function TripList({
   data,
-  local,
   onOpen,
   onChanged,
 }: {
   data: TripsState;
-  local: boolean;
   onOpen: (id: string) => void;
   onChanged: () => void;
 }) {
   const [name, setName] = useState('');
-  const [start, setStart] = useState('');
-  const [end, setEnd] = useState('');
   const act = useAction();
   const today = new Date().toISOString().slice(0, 10);
   const upcoming = data.trips.filter((t) => !t.end || t.end >= today);
   const past = data.trips.filter((t) => t.end && t.end < today).reverse();
+  // The row's dot is the trip's colour on the map, when it is on the map.
+  const colourOf = (t: Trip) => (tripHasMap(t) ? tripColour(data.trips.indexOf(t)) : null);
 
   return (
-    <section className="trips">
-      <h2>Trips</h2>
+    <>
       {act.problem && <div className="banner">{act.problem}</div>}
 
+      {/* A name is all a new trip needs; its days are set on its page, or come from its flights. */}
       <form
-        className="card row wrap"
+        className="card row"
         style={{ gap: '.4rem' }}
         onSubmit={async (e) => {
           e.preventDefault();
-          const made = await act.run(() => trips.create({ name, start: start || null, end: end || null }));
+          const made = await act.run(() => trips.create({ name, start: null, end: null }));
           if (made) {
             setName('');
-            setStart('');
-            setEnd('');
             onChanged();
             onOpen(made.id);
           }
         }}
       >
         <input className="grow" value={name} placeholder="New trip, e.g. Tokyo in March" aria-label="Trip name" onChange={(e) => setName(e.target.value)} />
-        <input type="date" value={start} aria-label="First day (optional)" onChange={(e) => setStart(e.target.value)} />
-        <input type="date" value={end} aria-label="Last day (optional)" onChange={(e) => setEnd(e.target.value)} />
         <button className="btn primary" type="submit" disabled={act.busy || !name.trim()}>
           Add trip
         </button>
       </form>
-      <div className="meta" style={{ marginTop: 4 }}>
-        Dates are optional: a trip with flights takes its days from them.
-      </div>
+
+      {data.trips.some(tripHasMap) && (
+        <div style={{ marginBottom: 12 }}>
+          <AllTripsMap trips={data.trips} today={today} onOpen={onOpen} />
+          {data.trips.some((t) => !tripHasMap(t)) && (
+            <div className="meta" style={{ marginTop: 4 }}>
+              Not on the map yet: {data.trips.filter((t) => !tripHasMap(t)).map((t) => t.name).join(', ')}. A place, a flight or a journey puts a trip there.
+            </div>
+          )}
+        </div>
+      )}
 
       {upcoming.length === 0 && past.length === 0 && <div className="empty">No trips yet.</div>}
       {upcoming.map((t) => (
-        <TripRow key={t.id} trip={t} onOpen={() => onOpen(t.id)} />
+        <TripRow key={t.id} trip={t} colour={colourOf(t)} onOpen={() => onOpen(t.id)} />
       ))}
       {past.length > 0 && (
         <details style={{ marginTop: 16 }}>
           <summary className="meta">Past trips ({past.length})</summary>
           {past.map((t) => (
-            <TripRow key={t.id} trip={t} onOpen={() => onOpen(t.id)} />
+            <TripRow key={t.id} trip={t} colour={colourOf(t)} onOpen={() => onOpen(t.id)} />
           ))}
         </details>
       )}
 
-      <SettingsCard data={data} local={local} onChanged={onChanged} />
-    </section>
+    </>
   );
 }
 
-function TripRow({ trip, onOpen }: { trip: Trip; onOpen: () => void }) {
+function TripRow({ trip, colour, onOpen }: { trip: Trip; colour: string | null; onOpen: () => void }) {
   const now = Date.now();
   const next = trip.flights.find((f) => (f.live?.arrives ?? f.arrives) > now);
   return (
     <button className="card trips-row" onClick={onOpen}>
-      <div className="title">{trip.name}</div>
+      <div className="title">
+        {colour && <span className="trips-swatch" style={{ background: colour }} aria-hidden="true" />}
+        {trip.name}
+      </div>
       <div className="meta">
         {trip.start ? `${dayOf(trip.start)}${trip.end && trip.end !== trip.start ? ` – ${dayOf(trip.end)}` : ''}` : 'no dates yet'}
         {' · '}
@@ -179,7 +231,18 @@ function TripRow({ trip, onOpen }: { trip: Trip; onOpen: () => void }) {
 function TripPage({ trip, data, onBack, onChanged }: { trip: Trip; data: TripsState; onBack: () => void; onChanged: () => void }) {
   const act = useAction();
   const [focus, setFocus] = useState<{ lat: number; lon: number; at: number } | null>(null);
+  const [picked, setPicked] = useState<{ lat: number; lon: number } | null>(null);
+  const [big, setBig] = useState(false);
+  const [draft, setDraft] = useState<JourneyDraft | null>(null);
   const [name, setName] = useState(trip.name);
+  const plan = (d: Omit<JourneyDraft, 'stamp'>) => {
+    setDraft({ ...d, stamp: Date.now() });
+    // The form is below the journeys; bring it into view.
+    setTimeout(() => document.getElementById('trips-getting-around')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+  };
+  const show = (p: { lat: number; lon: number }) => setFocus({ lat: p.lat, lon: p.lon, at: Date.now() });
+  const flown = new Set((trip.journeys ?? []).flatMap((j) => j.sections.map((x) => x.flightId)));
+  const loose = trip.flights.filter((f) => !flown.has(f.id));
   useEffect(() => setName(trip.name), [trip.name]);
 
   const save = (body: Parameters<typeof trips.update>[1]) => act.run(() => trips.update(trip.id, body)).then(onChanged);
@@ -202,9 +265,9 @@ function TripPage({ trip, data, onBack, onChanged }: { trip: Trip; data: TripsSt
         />
         <div className="row wrap" style={{ gap: '.4rem', marginTop: 6, alignItems: 'center' }}>
           <span className="meta">From</span>
-          <input type="date" value={trip.typedStart ?? ''} aria-label="First day" onChange={(e) => void save({ start: e.target.value || null })} />
+          <OptionalDate value={trip.typedStart ?? ''} label="First day" onChange={(v) => void save({ start: v || null })} />
           <span className="meta">to</span>
-          <input type="date" value={trip.typedEnd ?? ''} aria-label="Last day" onChange={(e) => void save({ end: e.target.value || null })} />
+          <OptionalDate value={trip.typedEnd ?? ''} label="Last day" onChange={(v) => void save({ end: v || null })} />
         </div>
         {!trip.typedStart && trip.start && (
           <div className="meta" style={{ marginTop: 4 }}>
@@ -214,16 +277,44 @@ function TripPage({ trip, data, onBack, onChanged }: { trip: Trip; data: TripsSt
         )}
       </div>
 
-      <TripMap flights={trip.flights} places={trip.places} focus={focus} />
+      <div className="row between" style={{ marginTop: 12, alignItems: 'center', gap: '.6rem' }}>
+        <span className="meta">Tap the map to pick a spot. The layers button switches stations and parking on and off.</span>
+        <button className="btn subtle" onClick={() => setBig((b) => !b)} aria-pressed={big}>
+          {big ? 'Smaller map' : 'Bigger map'}
+        </button>
+      </div>
+      <TripMap
+        flights={trip.flights}
+        places={trip.places}
+        journeys={trip.journeys ?? []}
+        units={data.costs?.units ?? 'imperial'}
+        focus={focus}
+        picked={picked}
+        big={big}
+        onPick={setPicked}
+        onAddStop={(s) =>
+          void trips
+            .addPlace(trip.id, { name: s.name ?? (s.kind === 'parking' ? 'Parking' : s.kind === 'charging' ? 'Charger' : 'Gas station'), address: s.details.join(' · '), lat: s.lat, lon: s.lon, kind: 'other' })
+            .then(onChanged, (e: unknown) => alert(e instanceof Error ? e.message : 'could not add it'))
+        }
+      />
+      {picked && <PickedSpot trip={trip} at={picked} onChanged={onChanged} onDraft={plan} onClose={() => setPicked(null)} />}
 
-      <h3>Flights</h3>
-      {trip.flights.map((f) => (
-        <FlightCard key={f.id} trip={trip} flight={f} hasKey={data.hasKey} onChanged={onChanged} />
-      ))}
-      <AddFlight trip={trip} hasKey={data.hasKey} onChanged={onChanged} />
+      <h3 id="trips-getting-around">Getting around</h3>
+      <Journeys trip={trip} data={data} draft={draft} onChanged={onChanged} onShow={show} onDraft={plan} />
+
+      {/* Flights live in the journeys that take them; one that none does is still shown, never hidden. */}
+      {loose.length > 0 && (
+        <>
+          <h3>Flights not in a journey</h3>
+          {loose.map((f) => (
+            <FlightCard key={f.id} trip={trip} flight={f} hasKey={data.hasKey} onPlan={() => plan({ via: [{ flightId: f.id }] })} onChanged={onChanged} />
+          ))}
+        </>
+      )}
 
       <h3>Places</h3>
-      <Places trip={trip} onChanged={onChanged} onShow={(p) => setFocus({ lat: p.lat, lon: p.lon, at: Date.now() })} />
+      <Places trip={trip} onChanged={onChanged} onShow={show} />
 
       <h3>Checklist</h3>
       <Checklist trip={trip} onChanged={onChanged} />
@@ -245,219 +336,6 @@ function TripPage({ trip, data, onBack, onChanged }: { trip: Trip; data: TripsSt
         </button>
       </div>
     </section>
-  );
-}
-
-const TASK_WORDS: Record<LinkState, string> = { made: 'on your list', deleted: 'deleted, so not made again', none: '' };
-
-function FlightCard({ trip, flight: f, hasKey, onChanged }: { trip: Trip; flight: Flight; hasKey: boolean; onChanged: () => void }) {
-  const act = useAction();
-  const now = Date.now();
-  const departs = f.live?.departs ?? f.departs;
-  const arrives = f.live?.arrives ?? f.arrives;
-  const moved = f.live !== null && Math.abs(f.live.departs - f.departs) >= 60_000;
-  const otherDay = dayAt(arrives, f.to.tz) !== dayAt(departs, f.from.tz);
-  const status = statusText(f.live?.status);
-
-  const detail = (key: 'confirmation' | 'seat', placeholder: string) => (
-    <input
-      defaultValue={f[key] ?? ''}
-      placeholder={placeholder}
-      aria-label={placeholder}
-      style={{ width: key === 'seat' ? '6rem' : '10rem' }}
-      onBlur={(e) => {
-        if (e.target.value.trim() === (f[key] ?? '')) return;
-        void act.run(() => trips.editFlight(trip.id, f.id, { [key]: e.target.value })).then(onChanged);
-      }}
-    />
-  );
-
-  let source: string;
-  if (f.checkError) source = `Last check failed: ${f.checkError}`;
-  else if (f.checkedAt) {
-    source = `From the flight service, ${fromNow(f.checkedAt, now)}`;
-    if (f.nextCheckAt) source += ` · looks again ${fromNow(f.nextCheckAt, now)}`;
-  } else if (f.filledBy === 'typed') {
-    source = hasKey
-      ? `Typed in · live status starts ${f.nextCheckAt ? fromNow(f.nextCheckAt, now) : 'a day before'}`
-      : 'Typed in · live status needs a flight service key (below the trip list)';
-  } else source = 'From the flight service';
-
-  const tasks = [
-    f.tasks.checkIn !== 'none' && `Check-in task ${TASK_WORDS[f.tasks.checkIn]}`,
-    f.tasks.leave !== 'none' && `Leave-for-the-airport task ${TASK_WORDS[f.tasks.leave]}`,
-  ].filter(Boolean);
-
-  return (
-    <div className="card trips-flight">
-      <div className="row between" style={{ alignItems: 'flex-start', gap: '.6rem' }}>
-        <div className="grow" style={{ minWidth: 0 }}>
-          <div className="title">
-            {spaced(f.number)} · {f.from.iata} → {f.to.iata}
-            {f.airline && <span className="meta"> · {f.airline}</span>}
-          </div>
-          <div>
-            {dayAt(departs, f.from.tz)} · {timeAt(departs, f.from.tz)} → {timeAt(arrives, f.to.tz)}
-            {otherDay && <span className="meta"> ({dayAt(arrives, f.to.tz)})</span>}
-          </div>
-          {moved && (
-            <div className="meta urgent">
-              Was {timeAt(f.departs, f.from.tz)}: {f.live!.departs > f.departs ? 'delayed' : 'earlier'} by{' '}
-              {Math.round(Math.abs(f.live!.departs - f.departs) / 60_000)} minutes
-            </div>
-          )}
-          <div className="meta">
-            {f.from.city || f.from.name} to {f.to.city || f.to.name} · leaves {fromNow(departs, now)}
-          </div>
-          {(status || f.live?.terminal || f.live?.gate) && (
-            <div className={statusIsBad(f) ? 'urgent' : ''} style={{ marginTop: 4 }}>
-              {[status, f.live?.terminal && `Terminal ${f.live.terminal}`, f.live?.gate && `Gate ${f.live.gate}`]
-                .filter(Boolean)
-                .join(' · ')}
-            </div>
-          )}
-          {(f.live?.arrivalGate || f.live?.baggageBelt) && (
-            <div className="meta">
-              Arriving{f.live.arrivalTerminal ? ` terminal ${f.live.arrivalTerminal}` : ''}
-              {f.live.arrivalGate ? `, gate ${f.live.arrivalGate}` : ''}
-              {f.live.baggageBelt ? `, bags on belt ${f.live.baggageBelt}` : ''}
-            </div>
-          )}
-        </div>
-        <div className="row" style={{ gap: '.3rem' }}>
-          {hasKey && (
-            <button
-              className="btn subtle"
-              disabled={act.busy}
-              title="Ask the flight service now (counts as a lookup)"
-              onClick={() => void act.run(() => trips.refreshFlight(trip.id, f.id)).then(onChanged)}
-            >
-              {act.busy ? '…' : '↻'}
-            </button>
-          )}
-          <button
-            className="btn subtle"
-            disabled={act.busy}
-            aria-label={`Remove ${spaced(f.number)}`}
-            onClick={async () => {
-              if (!confirm(`Remove ${spaced(f.number)}? Its tasks that are not done yet go too.`)) return;
-              await act.run(() => trips.removeFlight(trip.id, f.id));
-              onChanged();
-            }}
-          >
-            ✕
-          </button>
-        </div>
-      </div>
-
-      <div className="row wrap" style={{ gap: '.4rem', marginTop: 8 }}>
-        {detail('confirmation', 'Confirmation code')}
-        {detail('seat', 'Seat')}
-      </div>
-      <div className={`meta${f.checkError ? ' urgent' : ''}`} style={{ marginTop: 6 }}>
-        {source}
-      </div>
-      {tasks.length > 0 && <div className="meta">{tasks.join(' · ')}</div>}
-      {act.problem && <div className="banner">{act.problem}</div>}
-    </div>
-  );
-}
-
-function AddFlight({ trip, hasKey, onChanged }: { trip: Trip; hasKey: boolean; onChanged: () => void }) {
-  const act = useAction();
-  const [number, setNumber] = useState('');
-  const [date, setDate] = useState(trip.start ?? '');
-  const [manual, setManual] = useState(!hasKey);
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
-  const [departTime, setDepartTime] = useState('');
-  const [arriveTime, setArriveTime] = useState('');
-  const [arriveDate, setArriveDate] = useState('');
-  const [legs, setLegs] = useState<Array<{ index: number; from: string; to: string; departs: number; tz: string }> | null>(null);
-
-  useEffect(() => setManual(!hasKey), [hasKey]);
-
-  async function submit(leg?: number) {
-    const result = await trips.addFlight(trip.id, {
-      number,
-      date,
-      leg,
-      manual: manual || undefined,
-      ...(manual ? { from, to, departTime, arriveTime, arriveDate: arriveDate || undefined } : {}),
-    });
-    if ('legs' in result) {
-      setLegs(result.legs);
-      return;
-    }
-    if ('needsTimes' in result) {
-      setManual(true);
-      act.setProblem(result.needsTimes);
-      return;
-    }
-    setNumber('');
-    setFrom('');
-    setTo('');
-    setDepartTime('');
-    setArriveTime('');
-    setArriveDate('');
-    setLegs(null);
-    setManual(!hasKey);
-    onChanged();
-  }
-
-  return (
-    <form
-      className="card"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void act.run(() => submit());
-      }}
-    >
-      <div className="row wrap" style={{ gap: '.4rem' }}>
-        <input value={number} placeholder="Flight, e.g. UA 123" aria-label="Flight number" onChange={(e) => setNumber(e.target.value)} style={{ width: '9rem' }} />
-        <input type="date" value={date} aria-label="Date it leaves" onChange={(e) => setDate(e.target.value)} />
-        <button className="btn primary" type="submit" disabled={act.busy || !number.trim() || !date}>
-          {act.busy ? 'Adding…' : 'Add flight'}
-        </button>
-      </div>
-
-      {manual && (
-        <>
-          <div className="row wrap" style={{ gap: '.4rem', marginTop: 8 }}>
-            <input value={from} placeholder="From (DEN)" aria-label="Departure airport code" maxLength={3} onChange={(e) => setFrom(e.target.value.toUpperCase())} style={{ width: '6.5rem' }} />
-            <input type="time" value={departTime} aria-label="Leaves at, local time there" onChange={(e) => setDepartTime(e.target.value)} />
-            <span className="meta">→</span>
-            <input value={to} placeholder="To (SFO)" aria-label="Arrival airport code" maxLength={3} onChange={(e) => setTo(e.target.value.toUpperCase())} style={{ width: '6.5rem' }} />
-            <input type="time" value={arriveTime} aria-label="Lands at, local time there" onChange={(e) => setArriveTime(e.target.value)} />
-            <input type="date" value={arriveDate} aria-label="Date it lands, if not the same day" onChange={(e) => setArriveDate(e.target.value)} />
-          </div>
-          <div className="meta" style={{ marginTop: 4 }}>
-            Times as on the booking, at each airport. The landing date can be left empty: landing earlier in the day than it left reads as the next day.
-          </div>
-        </>
-      )}
-      {hasKey && (
-        <button type="button" className="btn subtle" style={{ marginTop: 6 }} onClick={() => setManual(!manual)}>
-          {manual ? 'Look it up instead' : 'Type the times instead'}
-        </button>
-      )}
-      {!hasKey && (
-        <div className="meta" style={{ marginTop: 4 }}>
-          With a flight service key (below the trip list), the number and date are enough, and delays and gates are tracked.
-        </div>
-      )}
-
-      {legs && (
-        <div className="row wrap" style={{ gap: '.3rem', marginTop: 8 }}>
-          {legs.map((l) => (
-            <button key={l.index} type="button" className="btn" onClick={() => void act.run(() => submit(l.index))}>
-              {l.from} → {l.to}, {timeAt(l.departs, l.tz)}
-            </button>
-          ))}
-        </div>
-      )}
-      {act.problem && <div className="banner" style={{ marginTop: 8 }}>{act.problem}</div>}
-    </form>
   );
 }
 
@@ -629,12 +507,9 @@ function Checklist({ trip, onChanged }: { trip: Trip; onChanged: () => void }) {
 /* Settings                                                           */
 /* ---------------------------------------------------------------- */
 
-function SettingsCard({ data, local, onChanged }: { data: TripsState; local: boolean; onChanged: () => void }) {
-  const act = useAction();
-  const [key, setKey] = useState('');
-  const s = data.settings;
-  const set = (patch: Parameters<typeof trips.settings>[0]) => void act.run(() => trips.settings(patch)).then(onChanged);
-  const number = (value: number, label: string, apply: (n: number) => void, unit: string) => (
+/** A number setting, saved when the field is left. */
+function numberField(value: number, label: string, apply: (n: number) => void, unit: string) {
+  return (
     <label className="row" style={{ gap: '.4rem', alignItems: 'center' }}>
       <input
         type="number"
@@ -649,10 +524,21 @@ function SettingsCard({ data, local, onChanged }: { data: TripsState; local: boo
       <span className="meta">{unit}</span>
     </label>
   );
+}
 
+function useSettings(onChanged: () => void) {
+  const act = useAction();
+  const set = (patch: Parameters<typeof trips.settings>[0]) => void act.run(() => trips.settings(patch)).then(onChanged);
+  return { act, set };
+}
+
+function RemindersCard({ data, onChanged }: { data: TripsState; onChanged: () => void }) {
+  const { act, set } = useSettings(onChanged);
+  const s = data.settings;
+  const number = numberField;
   return (
     <>
-      <h3 style={{ marginTop: 28 }}>Reminders</h3>
+      <h3>Flight reminders</h3>
       <div className="card trips-settings">
         <label className="row" style={{ gap: '.5rem', alignItems: 'center' }}>
           <input type="checkbox" checked={s.checkInTask} onChange={(e) => set({ checkInTask: e.target.checked })} />
@@ -682,9 +568,24 @@ function SettingsCard({ data, local, onChanged }: { data: TripsState; local: boo
           Alerts wait for a good moment like any reminder, except within three hours of leaving, when they come straight away.
           The airport lead time follows the timetable, not delays: bag drop closes on time however late the plane is.
         </div>
+        {act.problem && <div className="banner">{act.problem}</div>}
       </div>
+      <div className="meta" style={{ marginTop: 8 }}>
+        A journey's reminder to leave is switched on the journey itself, with <em>Remind me when to leave</em>, and each checklist item is a
+        task of its own. Delay and gate alerts need a flight status key, in Settings.
+      </div>
+    </>
+  );
+}
 
-      <h3 style={{ marginTop: 22 }}>Live flight status</h3>
+function FlightStatusCard({ data, local, onChanged }: { data: TripsState; local: boolean; onChanged: () => void }) {
+  const { act, set } = useSettings(onChanged);
+  const [key, setKey] = useState('');
+  const s = data.settings;
+  const number = numberField;
+  return (
+    <>
+      <h3>Live flight status</h3>
       <div className="card trips-settings">
         <div>
           {data.hasKey ? 'A key is set.' : 'No key yet: flights are typed in and not tracked.'} {data.usage.used} of {data.usage.budget} lookups
@@ -735,11 +636,6 @@ function SettingsCard({ data, local, onChanged }: { data: TripsState; local: boo
           {number(s.monthlyBudget, 'Most lookups a month', (n) => set({ monthlyBudget: n }), 'lookups')}
         </label>
         {act.problem && <div className="banner">{act.problem}</div>}
-      </div>
-
-      <div className="meta" style={{ marginTop: 16 }}>
-        Maps are OpenStreetMap's, and the tiles come from their servers as you look. Place searches go through the PC to
-        OpenStreetMap's Nominatim. Flight numbers and dates go to AeroDataBox only when a key is set.
       </div>
     </>
   );

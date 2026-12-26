@@ -5,11 +5,13 @@ import { registerDeviceSchema } from '@everything/shared';
 import { hashToken } from '../auth.js';
 import { config, isGuest } from '../config.js';
 import { readOnboarding } from '../onboarding.js';
+import { configuration } from '../paths.js';
 import { defaultName, ownName } from '../names.js';
 import { db } from '../db/client.js';
 import { devices } from '../db/schema.js';
 import { activeFeatures, missingFeatures } from '../features.js';
 import { VERSION } from '../version.js';
+import { versionHistory } from '../version-history.js';
 import { moduleIsRunning, runningModuleIds, runningPackages } from '../modules.js';
 
 export async function deviceRoutes(app: FastifyInstance): Promise<void> {
@@ -28,10 +30,12 @@ export async function deviceRoutes(app: FastifyInstance): Promise<void> {
     deviceId: request.deviceId,
     deviceKind: request.deviceKind,
     version: VERSION,
+    // The versions before it and when each started, for a bug report (`version-history.ts`).
+    versions: versionHistory(),
     // Which person's copy this is (plan A), or null on the host, your own.
     copy: isGuest ? config.EVERYTHING_INSTANCE : null,
     // Been through onboarding, and which screens to show. See `onboarding.ts`.
-    onboarding: readOnboarding(),
+    onboarding: { ...readOnboarding(), justManga: configuration === 'just-manga' && !isGuest },
     // What this person is called, to friends on this PC. See `names.ts`.
     displayName: ownName(),
     // What it is called until a name is chosen: the name the host gave it, or "user".

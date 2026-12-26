@@ -1,5 +1,5 @@
 /**
- * The Windows agent.
+ * The agent: on Windows, and on Linux since 2026-11-29 (`sense.ts`).
  *
  * One headless Node process: watch what you are doing, tell the server, and
  * raise the popup when the server says a nudge has earned it. No window and no
@@ -16,6 +16,12 @@
  * easy to forget is running turned out to be a virtue only up to the point
  * where you want to stop it.
  *
+ * On Linux it is the same loop with less around it: popups are desktop
+ * notifications, sounds go through PipeWire, and the tray icon, closing with
+ * the window, voice and blueprints' keys are Windows-only, each said once in
+ * the log as it starts. None of those is what the agent is for; noticing a
+ * game and holding a nudge for its end is, and that runs everywhere.
+ *
  *   npm run agent -w @everything/agent
  */
 import { existsSync } from 'node:fs';
@@ -27,10 +33,13 @@ import { ServerClient, ServerUnreachable } from './client.js';
 import { agentConfig, assertConfigured } from './config.js';
 import { applyServerGames, registerExtraGames, setGameDetection } from './games.js';
 import * as popup from './popup.js';
-import { setAccent } from './overlay.js';
+import { setAccent } from './display.js';
 import { setSoundEnabled, setSoundVolume, setTones } from './sound.js';
-import { createTray, desktopOnly, runAppScript, type Tray, type TrayCopy } from './tray.js';
-import { watchClosing } from './closing.js';
+import { platformName } from './sense.js';
+import type { Tray, TrayCopy } from './tray.js';
+
+/** The tray, closing with the window, voice and blueprints' keys are Win32, and load only here. */
+const windows = process.platform === 'win32';
 
 assertConfigured();
 /*
@@ -90,6 +99,9 @@ function toReport(snapshot: AttentionSnapshot, stoppingPoint: StoppingPoint | nu
     exe: snapshot.foreground?.exe ?? null,
     title: snapshot.foreground?.title ?? null,
     idleMs: snapshot.idleMs,
+    ...(snapshot.idleKnown ? {} : { idleUnknown: true }),
+    // A nudge handed to a device that cannot show it is a nudge lost (`popup.canShow`).
+    ...(popup.canShow() ? {} : { cannotShow: true }),
     liveGames: snapshot.liveGames,
     fullscreenApp: snapshot.fullscreenApp,
     gamePaths: snapshot.gamePaths,
@@ -297,7 +309,10 @@ function moduleAgentEntry(id: string): string | null {
 
 const voiceEntry = moduleAgentEntry('voice');
 
-if (voiceEntry) {
+if (voiceEntry && !windows) {
+  // Its microphone and hotkeys are winmm and user32; sherpa-onnx itself would run here.
+  console.log(`[${clock()}] voice is Windows-only for now — running without it on ${platformName}`);
+} else if (voiceEntry) {
   /*
    * A genuine dynamic import of a file URL, unlike the static
    * `() => import('./features/voice/index.js')` this replaced. The path is only
@@ -345,7 +360,10 @@ if (integrationsEntry) {
 let blueprintKeys: { stop(): void } | null = null;
 
 const blueprintsEntry = moduleAgentEntry('blueprints');
-if (blueprintsEntry) {
+if (blueprintsEntry && !windows) {
+  // The half that presses keys is the most careful code in the app (see its files); it is not ported lightly.
+  console.log(`[${clock()}] blueprints' hotkeys and key presses are Windows-only — running without them on ${platformName}`);
+} else if (blueprintsEntry) {
   const { startBlueprints } = (await import(pathToFileURL(blueprintsEntry).href)) as {
     startBlueprints: (serverClient: typeof client, log: (message: string) => void, checkNow: () => void) => typeof blueprintKeys;
   };
@@ -397,30 +415,48 @@ const refreshCopies = async (): Promise<void> => {
 };
 
 let tray: Tray | null = null;
-try {
-  tray = createTray({
-    copies: desktopOnly
-      ? undefined
-      : {
-          list: () => copies,
-          refresh: refreshCopies,
-          toggle: (copy) => {
-            const action = copy.running ? client.stopCopy(copy.name) : client.startCopy(copy.name);
-            void action
-              .then(refreshCopies)
-              .catch((error: Error) => console.log(`[${clock()}] could not ${copy.running ? 'stop' : 'start'} ${copy.name}: ${error.message}`));
+if (windows) {
+  const { createTray, desktopOnly, runAppScript } = await import('./tray.js');
+  try {
+    tray = createTray({
+      copies: desktopOnly
+        ? undefined
+        : {
+            list: () => copies,
+            refresh: refreshCopies,
+            toggle: (copy) => {
+              const action = copy.running ? client.stopCopy(copy.name) : client.startCopy(copy.name);
+              void action
+                .then(refreshCopies)
+                .catch((error: Error) => console.log(`[${clock()}] could not ${copy.running ? 'stop' : 'start'} ${copy.name}: ${error.message}`));
+            },
           },
-        },
-    tooltip: `Blue Everything — ${agentConfig.serverUrl}`,
-    // Through `start.ps1 -Open` rather than launching a browser here, so there
-    // is one definition of "open the app". The script sees the port is already
-    // listening and goes straight to opening the window.
-    onOpen: () => (desktopOnly ? runAppScript('desktop.ps1', ['-Open']) : runAppScript('start.ps1', ['-Open'])),
-  });
-} catch (error) {
-  console.log(`[${clock()}] no tray icon: ${(error as Error).message}`);
-}
+      tooltip: `Blue Everything — ${agentConfig.serverUrl}`,
+      // Through `start.ps1 -Open` rather than launching a browser here, so there
+      // is one definition of "open the app". The script sees the port is already
+      // listening and goes straight to opening the window.
+      onOpen: () => (desktopOnly ? runAppScript('desktop.ps1', { Open: true }) : runAppScript('start.ps1', { Open: true })),
+    });
+  } catch (error) {
+    console.log(`[${clock()}] no tray icon: ${(error as Error).message}`);
+  }
+  // Stops the app the way its launcher would.
+  const quit = () => (tray ? tray.quit() : runAppScript(desktopOnly ? 'desktop.ps1' : 'stop.ps1', desktopOnly ? { Stop: true } : {}));
 
+  /* Closing the app's window: stay in the tray or stop, as chosen. See `closing.ts`. */
+  const { watchClosing } = await import('./closing.js');
+  watchClosing({
+    client,
+    side: desktopOnly ? 'desktop' : 'host',
+    quit,
+    log: (message) => console.log(`[${clock()}] ${message}`),
+  });
+} else {
+  console.log(
+    `[${clock()}] on ${platformName}: popups are desktop notifications, and there is no tray icon — ` +
+      'scripts/blue-everything-linux.sh stop ends it'
+  );
+}
 console.log(`Blue Everything agent -> ${agentConfig.serverUrl}`);
 monitor.start();
 
@@ -432,13 +468,6 @@ monitor.start();
  * server error, which the server would read as the icon being gone. Failures
  * are ignored: the server being down is the attention loop's to report.
  */
-/* Closing the app's window: stay in the tray or stop, as chosen. See `closing.ts`. */
-watchClosing({
-  client,
-  side: desktopOnly ? 'desktop' : 'host',
-  quit: () => (tray ? tray.quit() : runAppScript(desktopOnly ? 'desktop.ps1' : 'stop.ps1', desktopOnly ? ['-Stop'] : [])),
-  log: (message) => console.log(`[${clock()}] ${message}`),
-});
 
 const checkIn = () => void client.alive().catch(() => {});
 checkIn();

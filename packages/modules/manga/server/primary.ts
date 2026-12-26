@@ -14,7 +14,7 @@
  * collection through the host, which this does not cover.
  */
 import { isGuest } from '@everything/server/module-api';
-import { isArchived, isFullyKept } from './archive.js';
+import { isArchived, isFullyKept, keptLookup } from './archive.js';
 import { read, write, type Series } from './library.js';
 
 /** Whether this series' chapters are read from the Local collection first. */
@@ -30,10 +30,13 @@ export function readsFromKept(series: Pick<Series, 'id' | 'primary' | 'source'>)
 export function promoteFullyKept(ids?: readonly string[]): number {
   if (isGuest) return 0;
   const store = read();
+  // Most of a library is not kept, and is ruled out without opening a file for each.
+  const isKept = keptLookup();
   let changed = 0;
   for (const s of store.series) {
     if (ids && !ids.includes(s.id)) continue;
     if (s.primary !== undefined || !s.source) continue;
+    if (!isKept(s.id, s.source.mangaId)) continue;
     if (!isFullyKept(s.id, s.source.mangaId)) continue;
     s.primary = 'kept';
     changed += 1;

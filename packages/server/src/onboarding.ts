@@ -17,13 +17,16 @@
  * A file rather than a settings column: two values, read with the session, and
  * a migration is a step in a journal every copy must take forever.
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { writeFileAtomic } from './atomic-write.js';
 import { resolve } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { isGuest } from './config.js';
 import { configuration, dataDir } from './paths.js';
 import { changes } from './events.js';
+import { db } from './db/client.js';
+import { settings } from './db/schema.js';
+import { getSettings } from './nudge-engine.js';
 
 const FILE = resolve(dataDir, 'onboarding.json');
 const PART = /^[a-z0-9][a-z0-9:#-]{0,63}$/;
@@ -31,7 +34,7 @@ const PART = /^[a-z0-9][a-z0-9:#-]{0,63}$/;
 export type Preset = 'manga' | 'everything' | 'custom';
 
 export interface Onboarding {
-  /** Been through it. The host starts as done: it was set up before onboarding existed. */
+  /** Been through it. A host with no file is done: it was set up before onboarding existed, and a new one is given a file (`beginSetup`). */
   done: boolean;
   /** The screens to show, by menu id, or null for all of them. Settings always shows. */
   shown: string[] | null;
@@ -69,6 +72,24 @@ export function readOnboarding(): Onboarding {
     if (!isGuest && configuration === 'just-manga') return { done: true, shown: ['manga'], preset: 'manga', known: null };
     return { done: !isGuest, shown: null, preset: 'everything', known: null };
   }
+}
+
+/**
+ * A brand-new install opens on setup (2026-12-26), so whoever downloaded it is
+ * asked whether the PC app may notice what they are doing. The host used to
+ * start as done, which was right for the one PC that was here before
+ * onboarding was, and meant every download since looked at windows and games
+ * without having asked. So until that question is answered, a new install does
+ * not look: the agent is already running by the time anyone could answer.
+ *
+ * Called once, at boot, on a database that had nothing in it.
+ */
+export async function beginSetup(): Promise<void> {
+  if (existsSync(FILE)) return;
+  await getSettings();
+  await db.update(settings).set({ noticeActivity: 0 });
+  const now = readOnboarding();
+  writeOnboarding({ ...now, done: false });
 }
 
 function writeOnboarding(next: Onboarding): void {

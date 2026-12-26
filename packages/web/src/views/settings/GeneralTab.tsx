@@ -10,6 +10,7 @@ import { api } from '../../api';
 import { Appearance } from './Appearance';
 import { DashboardBlocks, DashboardPanel, DashboardRefresh } from './Dashboard';
 import { MenuAndHome, MenuDrawer } from './Menu';
+import { RestartCard } from './Restart';
 
 /**
  * Onboarding again: install, what's on, notifications. It opens at once, over
@@ -91,7 +92,7 @@ function SetupAgain() {
   );
 }
 
-export function GeneralTab({ name, fallback, local }: { name: string | null; fallback: string; local: boolean }) {
+export function GeneralTab({ name, fallback, local, host }: { name: string | null; fallback: string; local: boolean; host: boolean }) {
   return (
     <>
       <YourName initial={name} fallback={fallback} />
@@ -133,6 +134,8 @@ export function GeneralTab({ name, fallback, local }: { name: string | null; fal
             agree. Nothing is sent anywhere else.
           </div>
         </div>
+        {/* The PC's to restart, and yours: a friend's copy is restarted with it. */}
+        {host && <RestartCard />}
       </section>
     </>
   );

@@ -13,6 +13,8 @@ import { blobOriginal, noteOriginal, objectUrlFor, readOriginalSize } from './or
 import { blobIsWholeImage } from './image-bytes';
 import { beginTransfer, readingLevel, withQuality } from './quality';
 import { keptBlob } from '@app/offline-sync';
+import type { HomeRow } from './home-rows';
+import type { RuleSet, ShelfDef } from './rules';
 
 export type SeriesStatus = 'ongoing' | 'completed' | 'hiatus' | 'cancelled' | 'unknown';
 
@@ -60,8 +62,12 @@ export interface SeriesSummary {
   latestNumber?: number | null;
   /** The furthest chapter finished. */
   readUpTo?: number | null;
-  /** When a chapter last landed, as far as this app has noticed. */
+  /** When its newest chapter came out: its source's date, else when this app noticed it. */
   lastReleaseAt?: number | null;
+  /** Days between its recent releases, or null when too few are dated. Absent from an older server, as are the days. */
+  updateGap?: number | null;
+  /** The weekdays it usually lands on, 0 for Sunday. */
+  updateDays?: number[];
   /** When you last read any of it. */
   lastReadAt?: number | null;
   /** Brought in from another app: which, and the site it was last read on there. */
@@ -414,6 +420,10 @@ export interface SourceChapter {
   readOn?: string | null;
   /** In a list read from the Local collection: whether this one is kept (else it is read from the source). */
   kept?: boolean;
+  /** In a list read from the Local collection: when this one was kept. */
+  keptAt?: number | null;
+  /** The PC's reading cache has pictures of it. Absent from an older server. */
+  cached?: boolean;
 }
 
 export interface ChapterList {
@@ -606,13 +616,24 @@ export interface Library {
   readAheadChapters?: number;
   maxReadAhead?: number;
   /** What the Dashboard card lists and how. Optional: an older server sends neither. */
-  shelfShow?: 'all' | 'favourites';
+  shelfShow?: ShelfShow;
+  /** Whether the card can show one shelf. Absent from an older server. */
+  shelfPicks?: boolean;
   shelfSort?: 'follow' | 'read' | 'catchup' | 'updated' | 'title' | 'added';
   shelfNewFirst?: boolean;
   shelfFavFirst?: boolean;
   /** The shelves, with how many series are on each. Counts overlap. */
-  libraries?: Array<{ id: string; name: string; count: number; hidden?: boolean }>;
+  libraries?: Array<ShelfDef & { count: number }>;
+  /** Whether shelves can fill themselves from filters. Absent from an older server. */
+  dynamicShelves?: boolean;
+  /** Whether it keeps display cases, shelves in an order of your own. Absent from an older server. */
+  displayCases?: boolean;
+  /** The rows on Home, or null while nobody has changed them. Absent from an older server. */
+  home?: HomeRow[] | null;
 }
+
+/** What the Dashboard card lists: everything, the favorites, or one shelf by id. */
+export type ShelfShow = 'all' | 'favourites' | `shelf:${string}`;
 
 export interface SweepResult {
   checked: number;
@@ -647,6 +668,8 @@ export interface ArchiveProgress {
   updatedAt: number;
   /** Chapter numbers complete on the PC — see the server's `archive.ts`. */
   savedChapters: number[];
+  /** Deleted by hand, and not fetched again from the source they came from. Absent from an older server. */
+  deleted?: number[];
   /** Who asked for it to be kept: `you`, or friends' copies by name. Absent from an older server. */
   /** Chapters saved from another source because the series' own would not give them whole. */
   fromElsewhere?: Array<{ sourceName: string; count: number }>;
@@ -663,6 +686,8 @@ export interface ArchiveProgress {
 export interface KeptChapter {
   pages: number;
   done: boolean;
+  /** Deleted by hand: there is no copy to better, but another source's can go in its place. */
+  deleted?: boolean;
   replace: { at: number; note: string | null; tried: number | null } | null;
   replaced: { at: number; was: number; by: string } | null;
 }
@@ -694,6 +719,10 @@ export interface CollectionRules {
   autoKeepFavourites: boolean;
   autoKeepMinRating: number | null;
   shareRatingsWithCopies: boolean;
+  /** Whether those, and what linked servers see, include series on hidden shelves. Absent on a server from before it. */
+  shareHiddenRatings?: boolean;
+  /** The same for the Local collection and the chapter catalogue, with linked servers. */
+  shareHiddenCollection?: boolean;
   /** How the collection keeps pictures; absent on a friend's copy, where the host decides. */
   archiveQuality?: 'original' | 'smaller' | 'smallest';
   /** Whether the PC can make pictures smaller at all (`server/compress.ts`). */
@@ -736,10 +765,11 @@ export const manga = {
     call<{ id: string; following: boolean }>('/api/manga/glimpse', { method: 'POST', body: JSON.stringify(body) }),
   forgetGlimpse: (id: string) => call<{ ok: true }>(`/api/manga/glimpse/${id}`, { method: 'DELETE' }),
   libraries: {
-    create: (name: string) =>
-      call<{ id: string; name: string }>('/api/manga/libraries', { method: 'POST', body: JSON.stringify({ name }) }),
-    /** Rename, hide, or both — each field optional, so one leaves the other alone. */
-    update: (id: string, change: { name?: string; hidden?: boolean }) =>
+    /** With `rules`, one that fills itself; with `order`, a display case; with neither, one filled by hand. */
+    create: (name: string, kind: { rules?: RuleSet; order?: string[] } = {}) =>
+      call<{ id: string; name: string }>('/api/manga/libraries', { method: 'POST', body: JSON.stringify({ name, ...kind }) }),
+    /** Rename, hide, change its filters, or what stands in a display case and in what order — each field optional, so one leaves the others alone. */
+    update: (id: string, change: { name?: string; hidden?: boolean; rules?: RuleSet; order?: string[] }) =>
       call<{ id: string; name: string; hidden?: boolean }>(`/api/manga/libraries/${id}`, {
         method: 'PATCH',
         body: JSON.stringify(change),
@@ -765,8 +795,10 @@ export const manga = {
   },
   setFavourite: (id: string, on: boolean) =>
     call<{ favourite: boolean }>(`/api/manga/${id}/favourite`, { method: 'PUT', body: JSON.stringify({ on }) }),
-  setShelf: (body: { show?: 'all' | 'favourites'; sort?: string; newFirst?: boolean; favFirst?: boolean }) =>
+  setShelf: (body: { show?: ShelfShow; sort?: string; newFirst?: boolean; favFirst?: boolean }) =>
     call<{ shelfShow: string; shelfSort: string }>('/api/manga/shelf', { method: 'PUT', body: JSON.stringify(body) }),
+  /** The whole of Home: which rows, in what order. */
+  setHome: (rows: HomeRow[]) => call<{ home: HomeRow[] | null }>('/api/manga/home', { method: 'PUT', body: JSON.stringify({ rows }) }),
   setReadAhead: (chapters: number) =>
     call<{ readAheadChapters: number }>('/api/manga/read-ahead', {
       method: 'PUT',
@@ -819,6 +851,8 @@ export const manga = {
     /** Replace a kept chapter with a better copy: the one given (`from`), or one the PC finds. */
     replace: (id: string, number: number, from?: { sourceName: string; chapterId: string }) =>
       call<{ kept: KeptChapter | null }>(`/api/manga/${id}/kept/replace`, { method: 'POST', body: JSON.stringify({ number, ...(from ? { from } : {}) }) }),
+    /** Keep a chapter deleted by hand after all, from the series' own source. */
+    keepAgain: (id: string, number: number) => call<{ ok: true }>(`/api/manga/${id}/kept/again`, { method: 'POST', body: JSON.stringify({ number }) }),
     unreplace: (id: string, number: number) =>
       call<{ kept: KeptChapter | null }>(`/api/manga/${id}/kept/replace?number=${encodeURIComponent(String(number))}`, { method: 'DELETE' }),
   },
@@ -1060,6 +1094,20 @@ export const manga = {
         `/api/manga/${id}/chapters/${chapterId}/refetch`,
         { method: 'POST' }
       );
+    },
+    /**
+     * Delete the copies of a chapter without fetching it again: this device's
+     * (`saved`, its ids here), the PC's reading cache, and with `kept` the Local
+     * collection's. The PC first, so a refusal there leaves everything as it was.
+     */
+    deleteCopies: async (id: string, chapter: { id: string; number: number }, options: { kept: boolean; saved: string[]; also: string[] }) => {
+      const query = new URLSearchParams({ number: String(chapter.number) });
+      if (options.kept) query.set('kept', '1');
+      if (options.also.length > 0) query.set('also', options.also.join(','));
+      const answer = await call<{ cached: number; kept: boolean; cleared: boolean }>(`/api/manga/${id}/chapters/${chapter.id}/copies?${query}`, { method: 'DELETE' });
+      dropHeld(id);
+      for (const saved of options.saved) await removeChapter(id, saved);
+      return answer;
     },
     /**
      * Stop (false) or start again (true) checking this series' chapters for

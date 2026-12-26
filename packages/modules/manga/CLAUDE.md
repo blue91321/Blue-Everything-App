@@ -8,7 +8,7 @@ The reader, the library, sources, the Local collection and the catalogue.
 
 `packages/modules/manga/web/view.tsx`. The screen takes the shape of the
 reading app it replaced on the phone: a bar across the top with the screen's
-name and a search, the library as covers three across, and five tabs along the
+name and a search, the library as covers three across, and tabs along the
 bottom: **Browse, Library, History, Downloads, More**. A layout your thumb
 already knows is worth more here than one argued from first principles.
 
@@ -222,6 +222,136 @@ takes the contents and nothing here does. The only things deleted are a name and
 a set of memberships. Which shelf you are looking at is per device, like the
 sort.
 
+**Filters, and shelves that fill themselves** (2026-12-22). Asked for as "dynamic
+shelves, filters or better sorting": at least so many chapters, unread, tags and
+other shelves in or out, rating, upload schedule, a group of sources. They are
+one thing: the Library's **Filter** panel holds a rule set (`web/rules.ts`), and
+a shelf saved with one (`MangaLibrary.rules`) has no list of series. Which kind
+a shelf is never changes, and no series carries the id of one with rules.
+
+- **One engine.** The grid, the Dashboard card, the chips and the notify preview
+  run `rules.ts` in the browser; counts, `isPutAway` and `inReleaseScope`
+  (`server/shelves.ts`) run it on the server, over the same facts (`factsOf`,
+  which is what `/api/manga` sends). Checked in the pane: seven shelves, each
+  count equal to what the grid drew.
+- **A rule about something not known does not match**, so an unrated series is
+  neither above nor below 7; "not rated" and "not known" are choices. The one
+  exception is *not read in the last 30 days*, which takes in never read.
+- **What is put away stays out** of a shelf with rules (`shelfShows`), unless the
+  shelf is hidden itself or names the hidden shelf. A pile hidden to be out of
+  sight would otherwise come back through every rule it passed. Membership
+  (`onShelf`) does not know about hiding, or hidden and visible shelves asking
+  about each other would never settle.
+- **Shelves can ask about shelves**; a loop is refused on saving (`wouldLoop`),
+  and a shelf another one asks about cannot be removed until it is taken out of
+  there, since that would quietly change what the other holds.
+- **Rules that would not read leave a shelf that holds nothing**, never one that
+  turned into a hand-filled shelf or into everything.
+- **The panel's own filters last until the app is closed** (`sessionStorage`) and
+  are said in full while the panel is shut. The screen asks the server whether it
+  keeps such shelves (`dynamicShelves`): an older one would drop the rules and
+  make an empty shelf by hand.
+
+**More → Shelves** (`Shelves.tsx`, the same day) is where shelves are made and
+changed, asked for so that changing filters did not send you to the Library: the
+covers a filter finds are drawn under it instead (twelve, then more when asked,
+since each fetches its picture). The Library's + opens it; its Filter panel can
+still save what it is showing.
+
+- **The kind is picked first and the form opens for it**: by hand, fills itself,
+  or a display case. It never changes afterwards. The first version was one form
+  where adding a filter decided the kind, and was asked to be this instead.
+- **The tab is 640px at most** (`.manga-shelves`), also asked for: at the
+  window's width a name and three filters were lines a thousand pixels long.
+- **It is not a `<form>`.** Enter in a filter's number box, and a cover pressed in
+  the preview (a `<button>` submits by default), would each have made the shelf.
+- **The Dashboard card can show one shelf** (`shelfShow: 'shelf:<id>'`), holding
+  what that shelf shows when opened, hidden ones included since it was picked by
+  name. A removed shelf reads as everything, and the remove question says so.
+  `shelfPicks` tells the screen the server can. Its settings moved here from
+  Reading.
+- **A jump to a card on More asks once.** The counters behind it (`setupFocus`,
+  `shelfFocus`, `newShelf`) were never cleared, and More mounts afresh each visit,
+  so "Change this shelf" pressed once reopened that card on every later visit
+  until the app was reloaded. Leaving More clears them.
+
+- **The + was missing when it shipped**, because its class was `manga-lib-new`,
+  already the NEW badge's: it was drawn as a badge in the corner of the screen,
+  under the ☰. The test had pressed it with `querySelector().click()`, which
+  works on a button nobody can see, and the screenshot beside it showed no +.
+  Search the stylesheet for a class before using it, and press a new control
+  where it is drawn.
+
+**A display case** (`MangaLibrary.order`, `DisplayCase.tsx`, 2026-12-22) is a shelf
+whose order is yours, asked for as "their own forced order". What was to come
+after it became Home instead (below), which shows one like any shelf. Which series are on it is still `Series.libraries`, so
+rules, notifying, hiding and counts needed nothing; `order` says only where each
+stands, and outranks the Library's sort (its button is off there and the count
+line says why) and the card's. `PATCH {order}` writes the whole case, so adding,
+taking out and moving are one kind of write; a series put on from its own page
+stands last (`followShelves`).
+
+- **While one is dragged the covers move by CSS `order`**, never in the document:
+  React moving the dragged element drops the pointer it holds.
+- **A mouse takes a cover anywhere, a finger only by its ⠿**, so the page still
+  scrolls from the rest of it. Held near the top or bottom of the screen the page
+  scrolls (core's `reorder.ts`, so everywhere that drags by it).
+- **Quick changes are one write at a time with only the newest waiting.** Each
+  used to be sent and to bring the whole library back, 1MB here. Twenty series
+  put in quickly are now 4 writes and 3 reloads.
+
+**Home** (`Home.tsx`, `home-rows.ts`, 2026-12-22) is the first in the Library's row
+of shelves: Home, Everything, then the shelves. It is several shelves on one
+screen, asked for with two pictures of Steam's library home. New chapters and Recently read stand under when it was (Today, Yesterday,
+This week, November); every other row has its own *Sort by*, and what it is
+sorted by is written on the covers. A row goes sideways or down the page as a
+grid, and folds.
+
+- **It was a sixth tab along the bottom for a day**, and "more like a tab where a
+  shelf would be" was the answer. So it is one of the ids the Library can be on
+  (`HOME` in `shelf.ts`; `null` is Everything, kept as `all`, and nothing kept yet
+  is Home). `view.tsx` holds which, so *See it all* can open another and back
+  returns.
+- **The Library's Filter, Sort and chips are not there on Home and do not apply**:
+  a title typed on it searches everything. Leaving it for a shelf clears the chip
+  and the tag, or Everything opened as whatever *See it all* had last left.
+- **The rows are the server's** (`Store.home`, `PUT /api/manga/home` with the
+  whole list), so the PC and the phone match; which are folded is per device.
+  **null means nobody has changed it**: then it is everything but the hidden
+  shelves, a new shelf joins by itself, and a row with nothing on it is left out.
+  Any change, a sort included, fixes the list, and *Put it on Home* is offered
+  when a shelf is made after that.
+- **Arranging is a list of names, not the rows themselves.** Rows are of very
+  different heights, and dragging a short one past a tall one swaps them back and
+  forth under the pointer.
+- **Covers are drawn as they come near** (`useNear`, and a strip twelve at a time
+  up to sixty), since a Home of ten shelves would fetch hundreds at once. By
+  scroll events and not an observer, which says nothing in a window not drawn.
+- **A grid grows by its button only**: one that filled itself in, as the
+  Library's does, would keep the rows under it out of reach.
+- **A mouse drags a row along** when the drag starts sideways, and the page when
+  it does not (`data-drag-across`, `drag-scroll.ts`).
+- Its rows were first classed `manga-strip`, which is the reader's: the same
+  mistake as the + above, seen in the first screenshot this time. And `home.ts`
+  beside `Home.tsx` is one file to Windows.
+- **A server from before Home grays out every change, and the screen says so at
+  the top.** It said so only inside Arrange, so on the phone *Sort by* and the ⋯
+  were gray with no reason (2026-12-23): the built screens are served at once,
+  the server's half only after a restart.
+
+**Upload schedule** is worked out by `server/pace.ts` and kept beside each count in
+the catalogue (`gap`, `days`): the middle gap between the last dozen *days*
+something came out, since a source taking a series over puts up a hundred
+chapters in an afternoon. `fillPace` did the counts from before it out of
+Suwayomi's own lists (920 series, 1.7 seconds, no site asked). **Stopped is
+decided first** (`scheduleOf`): measured here, 471 of 920 had nothing new in
+ninety days, so "weekly" alone listed series dead for three years. Schedules are
+the linked source's, not the series': one its source dropped reads as stopped.
+
+**`lastReleaseAt` is the source's own date now**, falling back to when the sweep
+noticed a chapter, which is all it was: 325 of 930 series had one, and *Last
+updated* put the rest at the bottom by title.
+
 **Reading something you do not follow is recorded too.** Opening a chapter from
 Browse used to write nothing at all — no history, no place kept — so dipping
 into something and coming back a week later meant finding it again and
@@ -385,6 +515,13 @@ section is remembered per device (`manga.more.section`); setup that needs
 doing opens Sources, and the Dashboard card's button opens Reading before it
 scrolls. Older paths in these notes ("More → Shelves") now mean the section
 the card moved to.
+
+**A fifth, Sharing** (2026-11-29): linking with a friend's own server, as
+numbered steps, and each linked server's checks and switches. The card is
+core's (`@app/LinkedServers`), the same one Settings → People shows compact;
+the server's notes, "Linked servers", say what it does. Five tabs were 27px
+too wide at 375, so under 420px they lose their gap and two pixels of padding
+each (`manga.css`).
 
 **Both of manga's notifications are also on Settings → Notifications**
 (`nudge-kinds.ts` here, registered as the routes load): `manga-release` is
@@ -831,6 +968,22 @@ where putting the scroll back would undo the reader finding your page.
   imports**, the same property that lets `presence.ts` be asserted, so
   `manga-check` tests the rule directly.
 
+  **The skip at the end of the chapter pushed the page sideways**
+  (2026-12-12). Reported from an iPhone as a dark bar down the right of the
+  pages, on some series and more often manga, "for a very long time". The
+  row under the last page (`.manga-reader-end`) was `‹ Chapters`, *Finished —
+  next chapter* and *Finished — skip to 25*, three `nowrap` buttons in a row
+  that could not wrap: 448px at 375. A phone then widens the page to fit and
+  lets it be pushed sideways, and since the bars are fixed they stayed put
+  while every page slid left. Only on chapters with a skip, which point
+  chapters (common in split manga chapters) bring. Next and the skip are now
+  one group (`.manga-reader-onward`) that stacks on the right where both do
+  not fit, and `.manga-reader` has `overflow-x: clip`, so nothing in the
+  reader can widen the page again (`clip` makes no scroll box: the window
+  still scrolls). Measured in the pane at 375×812 on that chapter: 448 wide
+  before, 375 after, Back on the left with Next over the skip; 375 still with
+  a 700px element put in the reader; at 1280 all three on one line.
+
 - **Hidden is `opacity` plus `pointer-events: none`, not `visibility`**, so a
   hidden control cannot catch a tap meant for the page but can still be reached
   by keyboard, where focusing it brings the bars back.
@@ -1160,6 +1313,54 @@ In the pane at 375×812 with writes blocked, the gear showed the kept count and
 the replacement. **Not verified**: a copy from a linked server (none is linked
 here), and *Keep this copy instead* pressed on screen (its route was).
 
+#### Deleting one chapter, and marking it unread (2026-12-24)
+
+Asked for as marking a chapter unread and deleting it from the cache or the
+Local collection: "there was a wrong chapter and I wanted to switch but the
+chapter was already downloaded". Nothing marked a single chapter unread, and
+switching sources could not help, because **what is kept is kept by number,
+whatever source the series follows**: the new source's chapter answered with
+the old source's pages (`sameAs`).
+
+- **Each chapter has its own ⋯** in the list, and a right-click on its row or
+  its grid tile (`chapterItems` in `Chapters.tsx`). An iPhone has no right-click,
+  so in Grid there it is the List's ⋯.
+- **Mark unread** goes through the reading log like a read does, so the
+  tombstone keeps another device from putting it back, and clears a place left
+  in that chapter.
+- **Delete the downloaded copy** is this device's saved copy and the PC's
+  reading cache, by every id with that number (`DELETE
+  .../chapters/:id/copies`; `cached` on the chapter list says there is one).
+  Another device's saved copy is its own to delete.
+- **Delete from the Local collection** (`deleteKeptChapter`, `kept=1`) does that
+  too, asks first, and leaves the entry in the manifest marked `removed`.
+  Without the mark the next sweep fetched the same wrong chapter back.
+- **It is fetched again once the source no longer lists the id that was
+  deleted**, which is how `startArchive` tells another source from the same one.
+  So it works whichever order it is done in: deleted then switched, or switched
+  and the old copy found after. `refillDeleted` does it at once after either,
+  rather than at the next sweep. *Save in the Local collection again* is for a
+  mind changed, and a copy open from another source can still be kept in its
+  place (*Is this correct?*).
+- **One the source has since taken down leaves the list** (`removed.gone`, set
+  by `startArchive` from any answer with chapters in it). MangaFox listed a
+  chapter 128 beside 110 of Ultimate Shut-in and withdrew it; deleted, it stayed
+  as a row reading "deleted" with nothing behind it, since reading from the
+  Local collection lists the manifest. The entry stays, unlisted, so that same
+  copy is still refused if the source puts it back, and the real 128, under
+  another id, is saved. `forgetRelease` lowers `latestChapter` to match and
+  drops the release link: left at 128, chapters 111 to 128 would have come out
+  without a word. One the source still lists stays, as deleted.
+- **A chapter being fetched is written into the manifest as it is now**
+  (`saveFetched`). `fetchChapter` held the manifest it read at the start and
+  wrote it back after every page, so anything done to the series in the minutes
+  that took was undone, a chapter flagged for replacing included.
+
+`npm run archive-check -w @everything/server` proves these against a throwaway
+collection and pictures on loopback, a delete in the middle of a chapter
+included. The screens were driven on a copy of the data with Test A and Test B,
+at 375 and 1235 wide.
+
 #### Source management, and reading from the Local collection (2026-11-26)
 
 Asked for as "when a series is fully downloaded I want the source to switch to
@@ -1212,6 +1413,58 @@ read as kept; Archmage Curriculum switched to MangaFire (its chapter list then
 the site's 89 entries) and back, Weeb Central left out and put back, and no
 sideways scroll. **Not verified**: a new chapter arriving on a series read from
 the Local collection, which waits on a release.
+
+**Its chapter list has two dates** (2026-12-14, asked for from the phone:
+"date added, date released, or both", abbreviated if need be, in place of
+"read on …, in the Local collection"). A list read from the Local collection
+had no date, since the manifest kept none. `ArchiveChapter.uploadedAt` is
+the source's date, taken as a chapter is listed and filled in by
+`startArchive` on the sweep for chapters kept before; `keptChapterList`
+sends it with `keptAt` (the chapter's `at` while it is whole). The row reads
+`rel Nov 30 · add Dec 2 · read` (`shortDate`; last year or earlier adds the year,
+`Nov 30 '25`), `not kept yet` for a chapter read from the site until it is, and drops
+where it was read and "in the Local collection". Other lists are as they
+were. About 180px at phone size beside "Ch. 109", which fits; a page number
+as well wraps the line under itself, not the title. Seen working on the
+phone (2026-12-16). `rel` is the site's own upload date, so a site that
+posted the back catalogue in one go says 2026 for all of it: Ultimate
+Shut-in's chapter 1 is May 2026 on MangaFox and November 2024 on Asura.
+
+**The Local collection follows the series' source, not the one it was kept
+from** (2026-12-13, reported as Ultimate Shut-in showing 107 chapters while
+everything around it said 109). It was kept from MangaFire, switched to
+MangaFox by the two-day rule, and read from the Local collection; the
+manifest still named MangaFire, and `sweepArchive` asked the manifest's
+source, whose stored list had stopped at 107 when MangaFire stopped
+answering. So no new chapter reached the manifest, and `keptChapterList` is
+the whole chapter list for a series read from it. The sweep now asks the
+source the library links the series to (same adapter), and `startArchive`
+records it as the manifest's; chapters are matched by number, so nothing
+kept is fetched again. It was the only kept series whose source had moved.
+Seen on the running app (2026-12-16): the manifest names MangaFox, and 108
+and 109 are kept.
+
+**An every-language source lists only your languages** (2026-12-13, asked
+for as "when grabbing from a multilingual site like MangaDex, grab chapters
+with the language of the user and only count the ones in their language in
+the count in source management"). Suwayomi lists MangaDex (ALL), `lang:
+all`, beside MangaDex's one-per-language sources, and its listing carries
+every translation: each chapter's language is the front of its group's
+name, `[en] Manga Weebs`, `[pt-br] ELYON` (all 64,534 of its chapters
+stored here, 30% English). `inLanguages` in `sources.ts` keeps a chapter in
+a language you read, or one that does not say (`chapterLanguage`; MangaDex's
+`es-la` is the chips' `es-419`, a language without a region takes every
+region of it), and the adapter applies it to every chapter list it reads
+(`chapters`, `storedChapterLists`, `storedChapterCounts`), so the chapter
+list, Browse's and Source management's counts, the release sweep and the
+catalogue all agree. A series stored with none in your languages counts 0,
+not "never counted". The adapter has no store, so `library.ts` hands it the
+languages on every read and write (`rememberLanguages`). The catalogue let
+go of its counts of every-language copies once (`recountEveryLanguage`,
+`countedIn`), and does again whenever the languages change, since it trusts
+a count for a week. Measured against Suwayomi's stored lists: Eleceed 430 to
+103, *Yāo Shén Jì* 886 to 556, *The Beginning After the End* 270 to 0.
+**Not verified** on the running app, which needs a restart for it.
 
 **Library covers are kept on this PC** (2026-11-26, `cover-cache.ts`,
 `data/manga-covers/`). Reported as the Local collection's covers taking a while
@@ -1696,6 +1949,28 @@ and the window's width at 800; Fixed gave 600 and 900px, and 2000 capped to
 the window; pages at a fixed 600px were 600 tall, at 2000 the window's 848.
 (The pane at a phone's width emulates a phone's screen too, so it measures
 nothing for Screen there.)
+
+**The chapter you were finishing changed size as the next one joined on**
+(2026-12-23), reported as losing your place, or being shifted a little, when
+the next chapter loads, with a screenshot of chapter 45 at 670px above 46 at
+540. The chapters kept above had their own `--page-width`, `prefs.width`, from
+before *Screen* and *Fixed* existed: only Window's number. There is one
+`stripSize` for every chapter on screen now. Measured in headless Edge with
+three made-up chapters, as how far the picture in the middle of the screen went
+beyond what was scrolled: 249 to 443px at Fixed 540 and 4,216px at Screen 30%
+before, none after; Window was never affected. Three smaller ones went with it:
+
+- **At the very bottom you were pulled up 68px**: the button row goes as the
+  next chapter opens, which has no pages yet, so the page got shorter than
+  where you were. A joined chapter is a screen tall from the start
+  (`.manga-strip-joined`).
+- **The top bar growing a line moved every page** (`--manga-bar` is the space
+  above them all, written by a `ResizeObserver`, so no redraw put it back). It
+  calls `holdStill` now, except at the very top, where the first page is meant
+  to go with the bar.
+- **Changing the size while reading a chapter kept above** went to the start of
+  the one below, the nearest place `where()` knows. `anchorAbove` remembers the
+  page itself.
 
 **A long drag lands on the page nearest the middle.** Turning one page on or
 back is right while a page fills the screen; with pages made small, a drag
@@ -2724,3 +2999,77 @@ first locked file and removed nothing. 6.5GB to 260MB.
 - **Every Manga tab has a banner** while it is not set up or not starting, and
   its button opens the More tab's setup card and scrolls to it; the card also
   opens itself while anything needs doing.
+
+### iOS's frosted band over the top (2026-11-30)
+
+After an iOS update a grey frosted band sat across the top of the Home Screen
+app, over the pages, blurring the reader's chapter number. It is the
+system's, drawn above the web layer (WebKit bug 301994, "REGRESSION (iOS
+26.1)", reopened, rdar://184081721, reported on 27.2.1 reaching about 67px
+down): no meta tag, `theme-color` or style removes it, and Reduce
+Transparency, the one user-side setting reported, cuts off the top of the
+app. Moving the reader's bar 18px lower in the iOS Home Screen app only
+(`display-mode: standalone` with `@supports (-webkit-touch-callout: none)`)
+was built and then **put back at Blake's request**; do not do it again unasked.
+
+**What was asked for instead: the chapter starts where the bar ends.** In
+scroll mode the reader is padded at the top by the top bar's own height
+(`--manga-bar`, measured from the bar by a `ResizeObserver` in `Reader.tsx`
+and written to the reader's style, not to state), so with the bar up as a
+chapter opens the first page begins under its bottom edge, below the band
+too. The bar is 54px at 375×812, 55 with "3 of 40 loaded" and 67 with a
+third line, which is why it is measured; the CSS fallback is its usual
+height. Scroll mode only (`.pages-mode` on the reader, a class rather than
+`:has()`). Only the top of the reader moves: a chapter gone down to by Next
+or Endless still puts its first page at the read line, under the bar, since
+moving that line would move what the counter, `viewing` and `holdStill` read.
+Checked with a stand-in reader in the pane: the strip starts at the bar's
+bottom. **Not verified**: the real reader (opening one in the pane marks
+chapters read) and the iPhone.
+
+**Pages mode: tried, and taken back the same evening.** Asked "But what
+about on pages?", every page was made to fit below the bar and centred
+there (`--clear` off `--fit`, the centre line moved down, sheets at least a
+page tall so a short one could centre). It left blank bands between pages,
+and "I don't want the bars between pages, I just wanted a small bit before
+the first page so it actually goes to the middle". All of it is gone: pages
+are full size and centred on the screen as before.
+
+**What stayed: a lead-in before the first page** (`leadIn`, an effect in
+`Reader.tsx`). A short first page (a two-page spread on a phone held
+upright, chapter 27 of the report) could not be centred: the strip's padding
+is the peek, enough for a page as tall as the screen, so there was nothing
+above it to scroll up into and it sat at the top. In pages mode the strip's
+`padding-top` is set on the element to half of what the first sheet leaves
+of the screen, never less than the peek, and kept up by a `ResizeObserver`
+on that sheet. Its middle is then the same place in the document whatever
+its height, so a page arriving there does not move anything. Stand-in at
+375×812: a full-height first page 26 to 786 as before; a 1.4-wide one
+centred at 406, the next page 4px under it. **Not verified**: the real
+reader and the iPhone.
+
+## The server stopped answering for seconds every half hour (2026-12-26)
+
+Found by reading the logs: the agent said *server unreachable* now and then,
+always within a minute of the same two times an hour, 45 seconds after boot
+and every thirty minutes since. That is the release sweep. Its long polls
+answered up to 5.9 seconds late, so a popup, a hotkey or a page waited too.
+
+Timed on a copy of the data, step by step: `promoteFullyKept` was 7.1 seconds
+of about 7.2. It asked `isFullyKept` of all 923 linked series to find the 20
+kept, and each ask went through `archiveRoot()`, which parsed the whole
+library (2.5MB by now, "one small JSON read" when it was written) for one
+setting. Now `keptLookup` rules out what is not kept from one read of the
+index, and the folder is remembered as the library last said
+(`archiveFolderNow`), never from a read that failed, so a locked file cannot
+send the collection to the default folder.
+
+**`read()` costs about 8ms here and grows with the library: never inside a
+loop over series, and never behind a small helper that hides it.**
+
+In the same pass: a cover its site does not have is asked for once a day, not
+every sweep, and the test series' never; Suwayomi's log is put aside past 10MB
+at its next start (it was 68MB, nothing had ever trimmed it), and the card
+reads only its end. Left alone: Suwayomi's own errors for sites that are down
+or behind Cloudflare, and `Could not delete file` when it updates an
+extension, which is its loader holding the old jar.

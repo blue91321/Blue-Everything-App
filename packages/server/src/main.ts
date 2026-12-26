@@ -1,11 +1,18 @@
 import { buildApp } from './app.js';
 import { AGENT_GONE_MS, watchForAgent } from './agent-watch.js';
 import { config, isGuest } from './config.js';
-import { runMigrations } from './db/migrate.js';
+import { isNewDatabase, runMigrations } from './db/migrate.js';
+import { beginSetup } from './onboarding.js';
+import { recordVersion } from './version-history.js';
 import { giveCopiesTheirKeys, startCopies, writeOwnPid } from './instances.js';
 import { phoneOnlyDelivery, pruneOldSamples } from './routes/attention.js';
 
+const brandNew = await isNewDatabase();
 await runMigrations();
+// Somebody's first start: they are asked how they want it, and nothing is noticed until they say.
+if (brandNew) await beginSetup();
+// Which versions this install has run, for a bug report (`version-history.ts`).
+recordVersion();
 
 const app = await buildApp();
 

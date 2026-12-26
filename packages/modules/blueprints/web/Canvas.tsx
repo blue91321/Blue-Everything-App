@@ -72,8 +72,10 @@ import {
   type NodeKind,
   type NodeSpec,
 } from './catalogue';
+import { blueprints } from './blueprints-api';
+import { boxBetween, trimOfBox, type Trim } from './pictures';
 import { formatNumber, parseMath, variableName } from './maths';
-import { keepWires, unreachable, type Graph, type GraphNode, type StepResult, type Wire } from './engine';
+import { keepWires, unreachable, type Frame, type Graph, type GraphNode, type StepResult, type Wire } from './engine';
 import { loopWarnings, type LoopWarning } from './loops';
 import { describePreview, previewField, previewSum, type Preview } from './preview';
 import { keysFromEvent, normalKeys, parseKeys, parseTimeline, playable } from './keys';
@@ -176,6 +178,76 @@ function HearIt({ fields }: { fields: Record<string, string | number> }) {
 }
 
 /**
+ * Under a "Show a picture" in a box: put that box up on the PC now, so it is
+ * where it should be before the game needs it. Only there while this is open:
+ * leaving the blueprint takes it away, and so does five minutes untouched.
+ */
+function PlaceIt({ name, opacity }: { name: string; opacity: number }) {
+  const [up, setUp] = useState<{ name: string; byGame: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const showing = useRef<string | null>(null);
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
+
+  const show = async (on: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const answer = await blueprints.pictureBox(on ? name : (showing.current ?? name), opacity, on);
+      // Left while it was being put up.
+      if (on && !here.current) return void blueprints.pictureBox(name, opacity, false);
+      showing.current = on ? name : null;
+      setUp(on ? { name, byGame: answer.byGame } : null);
+    } catch (e) {
+      setError((e as Error).message);
+      if (!on) setUp(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // The slider shows on the box itself as it is moved.
+  useEffect(() => {
+    if (!showing.current) return;
+    const soon = setTimeout(() => {
+      if (showing.current) void blueprints.pictureBox(showing.current, opacity, true).catch(() => undefined);
+    }, 200);
+    return () => clearTimeout(soon);
+  }, [opacity]);
+
+  // Renamed, or gone from the screen: the old name's box is done with.
+  useEffect(
+    () => () => {
+      if (showing.current) void blueprints.pictureBox(showing.current, 75, false).catch(() => undefined);
+      showing.current = null;
+      setUp(null);
+    },
+    [name]
+  );
+
+  return (
+    <>
+      <button type="button" className="bp-hear" disabled={busy || !name.trim()} title={name.trim() ? undefined : 'Name the picture first'} onClick={() => void show(!up)}>
+        {up ? '✓ Done placing it' : '▣ Show the box on my PC'}
+      </button>
+      {up && (
+        <p className="bp-note">
+          It is on your PC's screen now: drag it where you want it, and its edges to resize it.
+          {up.byGame ? '' : ' It has no game window to go by just now, so it is placed as if the game filled your main screen.'}
+        </p>
+      )}
+      {error && <p className="bp-note warn">{error}</p>}
+    </>
+  );
+}
+
+/**
  * Stop what letting go of a mouse button would do (a click, the menu, going
  * back or forward a page) for the next moment. Recording a button ends on its
  * press, and the listeners that stopped all that while recording go with it,
@@ -255,7 +327,25 @@ type Drag =
   | { kind: 'node'; start: { x: number; y: number }; from: Map<string, { x: number; y: number }>; moved: boolean }
   | { kind: 'wire'; from: string; pin: string; x: number; y: number; startX: number; startY: number; moved: boolean }
   | { kind: 'link'; from: string; x: number; y: number; startX: number; startY: number; moved: boolean }
-  | { kind: 'pinch'; distance: number; view: View; mid: { x: number; y: number } };
+  | { kind: 'pinch'; distance: number; view: View; mid: { x: number; y: number } }
+  | {
+      kind: 'frame';
+      id: string;
+      start: { x: number; y: number };
+      /** Where it, and each box and frame inside it, was when the drag began. */
+      from: Map<string, { x: number; y: number }>;
+      frames: Map<string, { x: number; y: number }>;
+      moved: boolean;
+    }
+  | { kind: 'frame-size'; id: string; start: { x: number; y: number }; from: Frame };
+
+/** A new frame's room round its boxes, and above them for its label. */
+const FRAME_PAD = 28;
+const FRAME_TOP = 64;
+
+/** The boxes that work on a list, and those of them that keep one under a name. */
+const LIST_MAKERS = new Set(['read-text', 'find-words', 'letters-keep', 'letters-use', 'words-match', 'list-make', 'list-keep', 'list-sort']);
+const LIST_BOXES = new Set([...LIST_MAKERS, 'list-flip', 'list-get', 'list-words', 'list-each', 'list-count', 'if-list']);
 
 export function Canvas({
   graph,
@@ -266,6 +356,7 @@ export function Canvas({
   agent,
   enabled,
   variables,
+  lists,
   chains = [],
   onForget,
 }: {
@@ -281,6 +372,8 @@ export function Canvas({
   enabled: boolean;
   /** Every variable and what it holds now, for working a sum out as it is typed. */
   variables: Record<string, number | string>;
+  /** The names of the lists there are. */
+  lists: string[];
   /** Other blueprints that set this one off and are set off by it, said above the board. */
   chains?: string[];
   /** Put a variable back to where its Variable box says it starts. */
@@ -305,6 +398,16 @@ export function Canvas({
   const [pending, setPending] = useState<{ from: string; pin: string } | null>(null);
   const [adding, setAdding] = useState(false);
   const fitted = useRef(false);
+  /** The frame clicked last, which shows its colors and ✕, and the one being named. */
+  const [chosenFrame, setChosenFrame] = useState<string | null>(null);
+  const [naming, setNaming] = useState<string | null>(null);
+  /** A second press on a frame's head soon after the first names it, as a double click would. */
+  const headPress = useRef<{ id: string; at: number } | null>(null);
+  /** Find a box: what is typed, which of what it found is in view, and whether its list is open. */
+  const [query, setQuery] = useState('');
+  const [foundAt, setFoundAt] = useState(0);
+  const [findOpen, setFindOpen] = useState(false);
+  const findBox = useRef<HTMLInputElement>(null);
 
   const graphRef = useRef(graph);
   graphRef.current = graph;
@@ -323,6 +426,11 @@ export function Canvas({
     }
     return { ...out, ...variables };
   }, [graph, variables]);
+  /** The lists a box can name: those there are, and those a box here would make. */
+  const listNames = useMemo(() => {
+    const made = graph.nodes.flatMap((n) => (LIST_MAKERS.has(n.type) ? [n.fields.into, n.fields.others] : [])).map((name) => String(name ?? '').trim().toLowerCase()).filter(Boolean);
+    return [...new Set([...made, ...lists])].sort();
+  }, [graph, lists]);
   /*
    * What each sum and each wired number comes to, worked out from the boxes
    * feeding it. Keyed on the graph without positions, so dragging a box does
@@ -425,7 +533,7 @@ export function Canvas({
     const nodes = g.nodes.map((n) => (n.id === id ? { ...n, fields: { ...n.fields, ...patch } } : n));
     // A gate cut to fewer inputs, or a sequence to fewer outputs, loses the
     // wires on the pins that went, rather than drawing them into nothing.
-    onChange({ nodes, wires: keepWires(nodes, g.wires) });
+    onChange({ ...g, nodes, wires: keepWires(nodes, g.wires) });
   };
 
   /** A box's own colour, only to find it by. Empty takes it off. */
@@ -439,10 +547,23 @@ export function Canvas({
       }),
     });
 
+  /** Fold boxes to their heads, or open them again. Only how they are drawn. */
+  const foldNodes = (ids: string[], fold: boolean) => {
+    const these = new Set(ids);
+    onChange({
+      ...graphRef.current,
+      nodes: graphRef.current.nodes.map((n) => {
+        if (!these.has(n.id)) return n;
+        const { folded: _old, ...rest } = n;
+        return fold ? { ...rest, folded: true as const } : rest;
+      }),
+    });
+  };
+
   const removeNodes = (ids: string[]) => {
     const gone = new Set(ids);
     const g = graphRef.current;
-    onChange({ nodes: g.nodes.filter((n) => !gone.has(n.id)), wires: g.wires.filter((w) => !gone.has(w.from) && !gone.has(w.to)) });
+    onChange({ ...g, nodes: g.nodes.filter((n) => !gone.has(n.id)), wires: g.wires.filter((w) => !gone.has(w.from) && !gone.has(w.to)) });
     setSelected(NOTHING);
   };
 
@@ -478,7 +599,7 @@ export function Canvas({
     const nodes = clip.nodes.map((n) => ({ ...n, id: ids.get(n.id)!, x: Math.round(n.x + dx), y: Math.round(n.y + dy) }));
     const wires = clip.wires.map((w) => ({ ...w, id: newId(), from: ids.get(w.from)!, to: ids.get(w.to)! }));
     const all = [...g.nodes, ...nodes];
-    onChange({ nodes: all, wires: keepWires(all, [...g.wires, ...wires]) });
+    onChange({ ...g, nodes: all, wires: keepWires(all, [...g.wires, ...wires]) });
     selectNodes(nodes.map((n) => n.id));
   };
 
@@ -568,15 +689,117 @@ export function Canvas({
     const fields: Record<string, string | number> = {};
     for (const f of spec.fields) fields[f.key] = f.default;
     const node: GraphNode = { id: newId(), type: spec.type, x: Math.round(x), y: Math.round(y), fields };
-    onChange({ nodes: [...graph.nodes, node], wires: graph.wires });
+    onChange({ ...graph, nodes: [...graph.nodes, node] });
     // A box added while an output is waiting for a target becomes the target.
     if (pending && spec.kind !== 'event') {
-      graphRef.current = { nodes: [...graph.nodes, node], wires: graph.wires };
+      graphRef.current = { ...graph, nodes: [...graph.nodes, node] };
       connect(pending.from, pending.pin, node.id);
     }
     setPending(null);
     setAdding(false);
     selectNodes([node.id]);
+  };
+
+  /* ---- Frames ---- */
+
+  const framesNow = () => graphRef.current.frames ?? [];
+  const setFrames = (frames: Frame[]) => {
+    const { frames: _old, ...rest } = graphRef.current;
+    onChange(frames.length ? { ...rest, frames } : rest);
+  };
+  const changeFrame = (id: string, patch: Partial<Frame>) => setFrames(framesNow().map((f) => (f.id === id ? { ...f, ...patch } : f)));
+  const removeFrame = (id: string) => {
+    setFrames(framesNow().filter((f) => f.id !== id));
+    setChosenFrame(null);
+  };
+  /** How tall a box is drawn, read off the board where it can be, since folding and fields change it. */
+  const drawnHeight = (n: GraphNode) => box.current?.querySelector<HTMLElement>(`[data-node="${n.id}"]`)?.offsetHeight ?? heightOf(n, specOf(n.type)!);
+  /** A box is in a frame when the middle of its head is. */
+  const inFrame = (f: Frame, n: GraphNode) => {
+    const x = n.x + NODE_W / 2;
+    const y = n.y + HEAD / 2;
+    return x >= f.x && x <= f.x + f.w && y >= f.y && y <= f.y + f.h;
+  };
+  const boxesIn = (f: Frame) => graphRef.current.nodes.filter((n) => inFrame(f, n)).map((n) => n.id);
+  /** A frame round these boxes, or of a size of its own at `at`, named straight away. */
+  const addFrame = (ids: string[], at?: { x: number; y: number }) => {
+    const nodes = graphRef.current.nodes.filter((n) => ids.includes(n.id));
+    let frame: Frame;
+    const id = newId();
+    if (nodes.length) {
+      const left = Math.min(...nodes.map((n) => n.x)) - FRAME_PAD;
+      const top = Math.min(...nodes.map((n) => n.y)) - FRAME_TOP;
+      const right = Math.max(...nodes.map((n) => n.x + NODE_W)) + FRAME_PAD;
+      const bottom = Math.max(...nodes.map((n) => n.y + drawnHeight(n))) + FRAME_PAD;
+      frame = { id, label: '', x: Math.round(left), y: Math.round(top), w: Math.round(right - left), h: Math.round(bottom - top) };
+    } else {
+      const rect = box.current!.getBoundingClientRect();
+      const middle = at ?? toBoard(rect.left + rect.width / 2, rect.top + rect.height / 3);
+      frame = { id, label: '', x: Math.round(middle.x - (at ? 0 : 240)), y: Math.round(middle.y - (at ? 0 : 60)), w: 480, h: 320 };
+    }
+    setFrames([...framesNow(), frame]);
+    setChosenFrame(id);
+    setNaming(id);
+  };
+
+  /* ---- Find a box ---- */
+
+  /** What a box can be found by: its kind and name, and what each of its fields says. */
+  const boxWords = (n: GraphNode) => {
+    const spec = specOf(n.type);
+    if (!spec) return { title: n.type, fields: [] as Array<{ label: string; text: string }>, summary: '' };
+    const fields = spec.fields.flatMap((f) => {
+      if (f.kind === 'timeline' || f.kind === 'sound' || f.kind === 'voice') return [];
+      const value = n.fields[f.key] ?? f.default;
+      if (value === '') return [];
+      return [{ label: f.label || f.wireLabel || f.key, text: f.kind === 'choice' ? (f.options?.find((o) => o.id === String(value))?.label ?? String(value)) : String(value) }];
+    });
+    return { title: `${KIND_LABEL[spec.kind]}: ${spec.label}`, fields, summary: foldedSummary(spec, n) };
+  };
+  const found = useMemo(() => {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return [];
+    const has = (text: string) => words.every((w) => text.toLowerCase().includes(w));
+    const frames = graph.frames ?? [];
+    const frameOf = (n: GraphNode) => frames.find((f) => inFrame(f, n))?.label;
+    type Found = { kind: 'frame' | 'node'; id: string; title: string; said: string; about: string; x: number; y: number; byName: boolean };
+    const out: Found[] = [];
+    for (const f of frames) {
+      if (has(f.label)) out.push({ kind: 'frame', id: f.id, title: f.label || 'Frame', said: 'A frame', about: '', x: f.x + f.w / 2, y: f.y, byName: true });
+    }
+    for (const n of graph.nodes) {
+      const { title, fields, summary } = boxWords(n);
+      if (!has([title, ...fields.map((f) => f.text)].join('\n'))) continue;
+      // The line that has what was typed, with its field's name, to say where it was found.
+      const word = (text: string) => words.find((w) => text.toLowerCase().includes(w));
+      const field = fields.find((f) => word(f.text));
+      let said = '';
+      if (field) {
+        const line = field.text.split('\n').find((l) => word(l)) ?? '';
+        const at = Math.max(0, line.toLowerCase().indexOf(word(line) ?? '') - 20);
+        said = `${field.label}: ${at > 0 ? '…' : ''}${line.slice(at, at + 60)}${line.length > at + 60 ? '…' : ''}`;
+      }
+      const where = frameOf(n);
+      out.push({ kind: 'node', id: n.id, title: where ? `${title} · in ${where}` : title, said, about: summary.slice(0, 90), x: n.x + NODE_W / 2, y: n.y, byName: has(title) });
+    }
+    // Frames, then boxes found by their name, then by what is in them; down the board within each.
+    return out.sort((a, b) => Number(b.kind === 'frame') - Number(a.kind === 'frame') || Number(b.byName) - Number(a.byName) || a.y - b.y || a.x - b.x);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, graph]);
+  const foundIds = useMemo(() => new Set(found.map((f) => f.id)), [found]);
+  const current = found.length ? found[Math.min(foundAt, found.length - 1)] : undefined;
+  /** Bring what was found into the middle of the view, close enough to read. */
+  const goTo = (i: number) => {
+    if (found.length === 0) return;
+    const at = ((i % found.length) + found.length) % found.length;
+    setFoundAt(at);
+    const f = found[at]!;
+    const el = box.current;
+    if (!el) return;
+    const z = Math.max(viewRef.current.z, 0.8);
+    setView({ z, x: el.clientWidth / 2 - f.x * z, y: el.clientHeight / 4 - f.y * z });
+    if (f.kind === 'node') selectNodes([f.id]);
+    else setChosenFrame(f.id);
   };
 
   /* ---- The view ---- */
@@ -608,6 +831,12 @@ export function Canvas({
       top = Math.min(top, n.y);
       right = Math.max(right, n.x + NODE_W);
       bottom = Math.max(bottom, n.y + heightOf(n, spec));
+    }
+    for (const f of graph.frames ?? []) {
+      left = Math.min(left, f.x);
+      top = Math.min(top, f.y);
+      right = Math.max(right, f.x + f.w);
+      bottom = Math.max(bottom, f.y + f.h);
     }
     const pad = 32;
     // The top clears the toolbar that floats over the board.
@@ -648,6 +877,7 @@ export function Canvas({
         setPending(null);
         setAdding(false);
         setSelected(NOTHING);
+        setChosenFrame(null);
         return;
       }
       const target = event.target as HTMLElement | null;
@@ -657,6 +887,14 @@ export function Canvas({
         event.preventDefault();
         if (sel.wire) removeWire(sel.wire);
         else if (sel.nodes.length) removeNodes(sel.nodes);
+        else if (chosenFrame) removeFrame(chosenFrame);
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        findBox.current?.focus();
+        findBox.current?.select();
+        setFindOpen(true);
         return;
       }
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
@@ -717,8 +955,43 @@ export function Canvas({
       return;
     }
 
+    const frameEl = target.closest<HTMLElement>('[data-frame]');
+    if (frameEl && !target.closest('[data-node]') && (target.closest('.bp-frame-head') || target.closest('[data-frame-size]'))) {
+      const id = frameEl.dataset.frame!;
+      const frame = framesNow().find((f) => f.id === id);
+      if (!frame) return;
+      const at = toBoard(event.clientX, event.clientY);
+      setChosenFrame(id);
+      setSelected(NOTHING);
+      box.current!.setPointerCapture(event.pointerId);
+      if (target.closest('[data-frame-size]')) {
+        setDragBoth({ kind: 'frame-size', id, start: at, from: frame });
+        return;
+      }
+      const last = headPress.current;
+      headPress.current = { id, at: Date.now() };
+      if (last && last.id === id && Date.now() - last.at < 450) {
+        headPress.current = null;
+        // Or the press, once handled, moves the keyboard to the board and the name box closes as it opens.
+        event.preventDefault();
+        box.current!.releasePointerCapture(event.pointerId);
+        setNaming(id);
+        return;
+      }
+      const from = new Map(graphRef.current.nodes.filter((n) => inFrame(frame, n)).map((n) => [n.id, { x: n.x, y: n.y }]));
+      // Frames wholly inside it go with it.
+      const frames = new Map(
+        framesNow()
+          .filter((f) => f.id === id || (f.x >= frame.x && f.y >= frame.y && f.x + f.w <= frame.x + frame.w && f.y + f.h <= frame.y + frame.h))
+          .map((f) => [f.id, { x: f.x, y: f.y }])
+      );
+      setDragBoth({ kind: 'frame', id, start: at, from, frames, moved: false });
+      return;
+    }
+
     const nodeEl = target.closest<HTMLElement>('[data-node]');
     if (nodeEl) {
+      setChosenFrame(null);
       const id = nodeEl.dataset.node!;
       // With an output waiting, tapping a box finishes the wire.
       if (pending) {
@@ -774,6 +1047,30 @@ export function Canvas({
       moveNodes(d.from, at.x - d.start.x, at.y - d.start.y);
       return;
     }
+    if (d.kind === 'frame') {
+      const dx = at.x - d.start.x;
+      const dy = at.y - d.start.y;
+      if (!d.moved && Math.hypot(dx, dy) < 3) return;
+      d.moved = true;
+      headPress.current = null;
+      const g = graphRef.current;
+      onChange({
+        ...g,
+        nodes: g.nodes.map((n) => {
+          const was = d.from.get(n.id);
+          return was ? { ...n, x: Math.round(was.x + dx), y: Math.round(was.y + dy) } : n;
+        }),
+        frames: (g.frames ?? []).map((f) => {
+          const was = d.frames.get(f.id);
+          return was ? { ...f, x: Math.round(was.x + dx), y: Math.round(was.y + dy) } : f;
+        }),
+      });
+      return;
+    }
+    if (d.kind === 'frame-size') {
+      changeFrame(d.id, { w: Math.max(160, Math.round(d.from.w + at.x - d.start.x)), h: Math.max(80, Math.round(d.from.h + at.y - d.start.y)) });
+      return;
+    }
     if (!d.moved && Math.hypot(event.clientX - d.startX, event.clientY - d.startY) < 6) return;
     setDragBoth({ ...d, x: at.x, y: at.y, moved: true });
   };
@@ -787,6 +1084,7 @@ export function Canvas({
     if (d.kind === 'pan' && !d.moved) {
       // A tap on empty board lets go of everything.
       setSelected(NOTHING);
+      setChosenFrame(null);
       setPending(null);
       setAdding(false);
       return;
@@ -848,7 +1146,7 @@ export function Canvas({
    * on the empty board, Paste and Add a box there. Worked out when it opens,
    * from where it was opened, which `menuAt` holds.
    */
-  const menuAt = useRef<{ node: string | null; wire: string | null; at: { x: number; y: number } } | null>(null);
+  const menuAt = useRef<{ node: string | null; wire: string | null; frame: string | null; at: { x: number; y: number } } | null>(null);
   const menu = useContextMenu((): MenuItem[] => {
     const m = menuAt.current;
     if (!m) return [];
@@ -859,6 +1157,19 @@ export function Canvas({
       disabled: !clip,
     };
     if (m.wire) return [{ label: 'Remove this wire    Del', onSelect: () => removeWire(m.wire!), danger: true }];
+    const frame = !m.node && m.frame ? framesNow().find((f) => f.id === m.frame) : undefined;
+    if (frame) {
+      const inside = boxesIn(frame);
+      const boxes = inside.length === 1 ? 'the box' : `the ${inside.length} boxes`;
+      return [
+        { label: 'Rename the frame', onSelect: () => setNaming(frame.id) },
+        { label: `Select ${boxes} in it`, onSelect: () => selectNodes(inside), disabled: inside.length === 0 },
+        { label: `Fold ${boxes} in it`, onSelect: () => foldNodes(inside, true), disabled: inside.length === 0 },
+        { label: `Open ${boxes} in it`, onSelect: () => foldNodes(inside, false), disabled: inside.length === 0 },
+        pasteItem,
+        { label: 'Remove the frame (its boxes stay)', onSelect: () => removeFrame(frame.id), danger: true },
+      ];
+    }
     if (!m.node) {
       return [
         pasteItem,
@@ -869,7 +1180,10 @@ export function Canvas({
             setAdding(true);
           },
         },
+        { label: 'Add a frame here', onSelect: () => addFrame([], m.at) },
         { label: 'Select everything    Ctrl+A', onSelect: () => selectNodes(graphRef.current.nodes.map((n) => n.id)), disabled: graph.nodes.length === 0 },
+        { label: 'Fold every box', onSelect: () => foldNodes(graphRef.current.nodes.map((n) => n.id), true), disabled: graph.nodes.every((n) => n.folded) },
+        { label: 'Open every box', onSelect: () => foldNodes(graphRef.current.nodes.map((n) => n.id), false), disabled: !graph.nodes.some((n) => n.folded) },
       ];
     }
     const ids = selectedRef.current.nodes.includes(m.node) ? selectedRef.current.nodes : [m.node];
@@ -878,6 +1192,10 @@ export function Canvas({
       { label: `Duplicate${what}    Ctrl+D`, onSelect: () => duplicate(ids) },
       { label: `Copy${what}    Ctrl+C`, onSelect: () => copy(ids) },
       { label: `Cut${what}    Ctrl+X`, onSelect: () => cut(ids) },
+      graphRef.current.nodes.some((n) => ids.includes(n.id) && !n.folded)
+        ? { label: `Fold${what || ' it'}`, onSelect: () => foldNodes(ids, true) }
+        : { label: `Open${what || ' it'}`, onSelect: () => foldNodes(ids, false) },
+      { label: `Put${what || ' it'} in a frame`, onSelect: () => addFrame(ids) },
       pasteItem,
       { label: 'Select everything    Ctrl+A', onSelect: () => selectNodes(graphRef.current.nodes.map((n) => n.id)) },
       { label: `Delete${what}    Del`, onSelect: () => removeNodes(ids), danger: true },
@@ -890,6 +1208,7 @@ export function Canvas({
     menuAt.current = {
       node: target.closest<HTMLElement>('[data-node]')?.dataset.node ?? null,
       wire: target.closest<SVGElement>('[data-wire]')?.dataset.wire ?? null,
+      frame: target.closest<HTMLElement>('[data-frame]')?.dataset.frame ?? null,
       at: toBoard(event.clientX, event.clientY),
     };
     menu.onContextMenu(event);
@@ -919,6 +1238,82 @@ export function Canvas({
         <button type="button" className={adding ? 'primary' : ''} onClick={() => setAdding((a) => !a)} aria-expanded={adding}>
           ＋ Add a box
         </button>
+        <button
+          type="button"
+          onClick={() => addFrame(selected.nodes)}
+          title={selected.nodes.length ? 'Put the selected boxes in a labeled frame' : 'Add a labeled frame, to group boxes in'}
+        >
+          ▭ Frame
+        </button>
+        <div className="bp-find" onPointerDown={(e) => e.stopPropagation()}>
+          <input
+            ref={findBox}
+            type="search"
+            value={query}
+            placeholder="Find a box…"
+            aria-label="Find a box or frame"
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setFoundAt(0);
+              setFindOpen(true);
+            }}
+            onFocus={() => setFindOpen(true)}
+            onBlur={() => setTimeout(() => setFindOpen(false), 150)}
+            onKeyDown={(e) => {
+              // With the list open, arrows pick from it and Enter goes there; closed, each goes to the next.
+              const step = (by: number) => (found.length ? (foundAt + by + found.length) % found.length : 0);
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                goTo(e.shiftKey ? step(-1) : findOpen ? foundAt : step(1));
+                setFindOpen(false);
+              } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                const next = step(e.key === 'ArrowDown' ? 1 : -1);
+                if (findOpen) setFoundAt(next);
+                else goTo(next);
+              } else if (e.key === 'Escape') {
+                setQuery('');
+                setFindOpen(false);
+                box.current?.focus({ preventScroll: true });
+              }
+            }}
+          />
+          {query.trim() && (
+            <span className="bp-find-count" aria-live="polite">
+              {found.length ? `${Math.min(foundAt, found.length - 1) + 1} of ${found.length}` : 'none'}
+            </span>
+          )}
+          {query.trim() && found.length > 1 && (
+            <>
+              <button type="button" onClick={() => goTo(foundAt - 1)} aria-label="The one before">↑</button>
+              <button type="button" onClick={() => goTo(foundAt + 1)} aria-label="The next one">↓</button>
+            </>
+          )}
+          {findOpen && found.length > 0 && (
+            <ul className="bp-find-list" role="listbox">
+              {found.slice(0, 12).map((f, i) => (
+                <li key={f.id}>
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={i === foundAt}
+                    className={i === foundAt ? 'current' : ''}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      goTo(i);
+                      setFindOpen(false);
+                    }}
+                  >
+                    <strong>{f.title}</strong>
+                    {f.said && <span>{f.said}</span>}
+                    {f.about && f.about !== f.said && <span className="bp-find-about">{f.about}</span>}
+                  </button>
+                </li>
+              ))}
+              {found.length > 12 && <li className="bp-find-more">and {found.length - 12} more: ↓ goes through them all</li>}
+            </ul>
+          )}
+        </div>
         <span className="bp-tools-gap" />
         <button type="button" onClick={() => zoomAt(1 / 1.2)} aria-label="Zoom out">−</button>
         <button type="button" onClick={() => zoomAt(1.2)} aria-label="Zoom in">＋</button>
@@ -959,6 +1354,27 @@ export function Canvas({
         style={{ backgroundPosition: `${view.x}px ${view.y}px`, backgroundSize: `${24 * view.z}px ${24 * view.z}px` }}
       >
         <div className="bp-layer" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.z})` }}>
+          {(graph.frames ?? []).map((f) => (
+            <FrameBox
+              key={f.id}
+              frame={f}
+              // Its name stays readable when zoomed out, by growing as the board shrinks.
+              size={Math.min(48, Math.max(15, 15 / view.z))}
+              chosen={chosenFrame === f.id}
+              found={foundIds.has(f.id)}
+              current={current?.id === f.id}
+              naming={naming === f.id}
+              onName={(label) => {
+                setNaming(null);
+                if (label !== null) changeFrame(f.id, { label });
+              }}
+              onColor={(color) => {
+                const { color: _old, ...rest } = f;
+                setFrames(framesNow().map((x) => (x.id === f.id ? (color ? { ...rest, color } : rest) : x)));
+              }}
+              onRemove={() => removeFrame(f.id)}
+            />
+          ))}
           <svg className="bp-wires" width="1" height="1" aria-hidden="true">
             {linkPaths.map((l) => (
               <path key={l.key} className="bp-link" d={l.d} />
@@ -992,6 +1408,7 @@ export function Canvas({
               node={node}
               spec={specOf(node.type)!}
               selected={chosen.has(node.id)}
+              found={foundIds.has(node.id) ? (current?.id === node.id ? 'current' : 'yes') : null}
               alone={chosen.has(node.id) && chosen.size === 1}
               looped={looped.get(node.id) ?? null}
               pending={pending?.from === node.id ? pending.pin : null}
@@ -1003,6 +1420,7 @@ export function Canvas({
               enabled={enabled}
               wired={new Set(graph.wires.filter((w) => w.to === node.id && w.port).map((w) => w.port!))}
               variables={known}
+              lists={listNames}
               stored={variables}
               previews={previews.get(node.id) ?? NO_PREVIEWS}
               nameY={nameAt[node.id] ?? null}
@@ -1011,6 +1429,7 @@ export function Canvas({
               onField={(key, value) => setField(node.id, key, value)}
               onFields={(patch) => setFields(node.id, patch)}
               onColor={(color) => colorNode(node.id, color)}
+              onFold={() => foldNodes([node.id], !node.folded)}
               onRemove={() => removeNodes(chosen.has(node.id) ? selected.nodes : [node.id])}
             />
           ))}
@@ -1024,6 +1443,84 @@ export function Canvas({
       {menu.menu}
     </div>
     </>
+  );
+}
+
+/**
+ * A labeled frame behind some boxes. Dragged by its head it takes the boxes in
+ * it along; by its corner it changes size. Pressed twice, or Rename in its
+ * menu, its name is typed in place.
+ */
+function FrameBox({
+  frame,
+  size,
+  chosen,
+  found,
+  current,
+  naming,
+  onName,
+  onColor,
+  onRemove,
+}: {
+  frame: Frame;
+  size: number;
+  chosen: boolean;
+  found: boolean;
+  current: boolean;
+  naming: boolean;
+  /** The new name, or null to keep the old one. */
+  onName: (label: string | null) => void;
+  onColor: (color: string) => void;
+  onRemove: () => void;
+}): ReactNode {
+  const classes = ['bp-frame'];
+  if (chosen) classes.push('chosen');
+  if (found) classes.push(current ? 'found current' : 'found');
+  return (
+    <div
+      className={classes.join(' ')}
+      data-frame={frame.id}
+      style={{ left: frame.x, top: frame.y, width: frame.w, height: frame.h, ...(frame.color ? ({ '--bp-frame': frame.color } as Record<string, string>) : {}) }}
+    >
+      <div className="bp-frame-head" style={{ fontSize: size, height: Math.round(size * 1.9) }} title="Drag to move it with its boxes. Press twice to rename it.">
+        {naming ? (
+          <input
+            className="bp-frame-name"
+            autoFocus
+            defaultValue={frame.label}
+            placeholder="Name this frame"
+            maxLength={80}
+            onFocus={(e) => e.target.select()}
+            onBlur={(e) => onName(e.target.value)}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === 'Enter') e.currentTarget.blur();
+              if (e.key === 'Escape') onName(null);
+            }}
+          />
+        ) : (
+          <span className={`bp-frame-label${frame.label ? '' : ' empty'}`}>{frame.label || 'Unnamed frame: press twice to name it'}</span>
+        )}
+        {chosen && !naming && (
+          <span className="bp-frame-tools">
+            {SWATCHES.map((c) => (
+              <button
+                key={c}
+                type="button"
+                className={`bp-frame-swatch${frame.color === c ? ' on' : ''}`}
+                style={{ background: c }}
+                onClick={() => onColor(frame.color === c ? '' : c)}
+                aria-label={frame.color === c ? 'Back to no color' : `Color it ${c}`}
+              />
+            ))}
+            <button type="button" className="bp-frame-remove" onClick={onRemove} aria-label="Remove the frame (its boxes stay)" title="Remove the frame (its boxes stay)">
+              ✕
+            </button>
+          </span>
+        )}
+      </div>
+      <span className="bp-frame-size" data-frame-size={frame.id} aria-hidden="true" />
+    </div>
   );
 }
 
@@ -1048,6 +1545,7 @@ function Box({
   node,
   spec,
   selected,
+  found,
   alone,
   looped,
   pending,
@@ -1059,6 +1557,7 @@ function Box({
   enabled,
   wired,
   variables,
+  lists,
   stored,
   previews,
   nameY,
@@ -1067,11 +1566,14 @@ function Box({
   onField,
   onFields,
   onColor,
+  onFold,
   onRemove,
 }: {
   node: GraphNode;
   spec: NodeSpec;
   selected: boolean;
+  /** Matched by Find a box, and whether it is the one in view. */
+  found: 'yes' | 'current' | null;
   /** The only box selected: it shows its colour picker. */
   alone: boolean;
   /** In a loop worth a warning, and how bad. */
@@ -1087,6 +1589,7 @@ function Box({
   wired: Set<string>;
   /** Every variable as far as the board can tell: its start, or what it holds now. */
   variables: Record<string, number | string>;
+  lists: string[];
   /** Only what the variables hold now, for a Variable box to tell "changed" from "at its start". */
   stored: Record<string, number | string>;
   /** What each of its sums and wired numbers comes to, by field. */
@@ -1099,6 +1602,7 @@ function Box({
   onField: (key: string, value: string | number) => void;
   onFields: (patch: Record<string, string | number>) => void;
   onColor: (color: string) => void;
+  onFold: () => void;
   onRemove: () => void;
 }) {
   const classes = ['bp-node', `kind-${spec.kind}`];
@@ -1107,6 +1611,8 @@ function Box({
   if (looped) classes.push(`loop-${looped}`);
   if (lonely) classes.push('lonely');
   if (result) classes.push(`ran-${result}`);
+  if (node.folded) classes.push('folded');
+  if (found) classes.push(found === 'current' ? 'found current' : 'found');
   const outs = outputsOf(node);
   const ins = inputsOf(node);
   const head = onHead(node);
@@ -1126,6 +1632,18 @@ function Box({
           <span className="bp-kind">{KIND_LABEL[spec.kind]}</span>
           {spec.label}
         </span>
+        {spec.fields.length > 0 && (
+          <button
+            type="button"
+            className="bp-fold"
+            onClick={onFold}
+            aria-expanded={!node.folded}
+            aria-label={node.folded ? `Open ${spec.label}` : `Fold ${spec.label}`}
+            title={node.folded ? 'Open it, to see and change what is in it' : 'Fold it to its head, to make room'}
+          >
+            {node.folded ? '▸' : '▾'}
+          </button>
+        )}
         <button type="button" className="bp-remove" onClick={onRemove} aria-label={`Remove ${spec.label}`}>
           ✕
         </button>
@@ -1178,7 +1696,12 @@ function Box({
           <ColorField value={node.color ?? ''} onChange={onColor} none="Its kind's own colour" />
         </div>
       )}
-      {spec.fields.length > 0 && (
+      {node.folded && spec.fields.length > 0 && (
+        <button type="button" className="bp-folded" onClick={onFold} title="Open it">
+          {foldedSummary(spec, node) || 'Folded: open it to see what is in it'}
+        </button>
+      )}
+      {!node.folded && spec.fields.length > 0 && (
         <div className="bp-fields">
           {spec.fields.filter((f) => !f.hidden && fieldShown(f, node.fields)).map((f) => (
             <Field
@@ -1190,6 +1713,7 @@ function Box({
               placeholders={placeholders}
               wiredIn={f.kind === 'number' && wired.has(fieldPort(f.key))}
               variables={variables}
+              lists={lists}
               preview={previews[f.key] ?? null}
               onHear={(patch) => {
                 const sound = soundOf({ ...node, fields: { ...node.fields, ...patch } });
@@ -1203,6 +1727,7 @@ function Box({
               onChange={(value) => onField(f.key, value)}
             />
           ))}
+          {spec.fields.some((f) => f.key === 'left' && f.hidden) && node.fields.area === 'part' && <AreaField fields={node.fields} onFields={onFields} />}
           {spec.type === 'on-every' && <p className="bp-note">{everyNote(node.fields)}</p>}
           {spec.type === 'counter' && wired.has('x') && <p className="bp-note">X is wired in, so this number is not used.</p>}
           {spec.type === 'variable' && <VariableNow node={node} stored={stored} onForget={onForget} />}
@@ -1211,6 +1736,9 @@ function Box({
             <SoundShapeField fields={node.fields} onFields={onFields} onHear={hear} />
           )}
           {spec.type === 'play-sound' && <HearIt fields={node.fields} />}
+          {spec.type === 'picture-show' && node.fields.show === 'box' && (
+            <PlaceIt name={String(node.fields.name ?? '')} opacity={Number(node.fields.opacity) || 75} />
+          )}
           {note && <p className={`bp-note${note.warn ? ' warn' : ''}`}>{note.text}</p>}
         </div>
       )}
@@ -1663,6 +2191,7 @@ function Field({
   placeholders,
   wiredIn,
   variables,
+  lists,
   preview,
   percent = null,
   onHear,
@@ -1676,6 +2205,7 @@ function Field({
   /** A number wired into it, which is used instead of the one typed. */
   wiredIn: boolean;
   variables: Record<string, number | string>;
+  lists: string[];
   /** What a sum, or the number on its wire, comes to. */
   preview: Preview | null;
   /** A number that can be a percentage, by typing % after it. */
@@ -1685,6 +2215,11 @@ function Field({
   onChange: (value: string | number) => void;
 }): ReactNode {
   const id = `${nodeSpec.type}-${spec.key}`;
+  const box = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
+  /** The list of {words} open: by its button, or by typing a { into the text. */
+  const [picking, setPicking] = useState<'button' | 'typed' | null>(null);
+  /** It names a list or a picture, which is a name as typed and takes no {words}. */
+  const namesList = LIST_BOXES.has(nodeSpec.type) && (spec.key === 'list' || spec.key === 'into');
   let control: ReactNode;
   switch (spec.kind) {
     case 'choice': {
@@ -1760,7 +2295,7 @@ function Field({
             preview={preview}
             onChange={onChange}
           />
-          {spec.hint && <span className="bp-hint">{spec.hint}</span>}
+          {spec.hint && <Hint text={spec.hint} />}
         </div>
       );
     case 'color':
@@ -1768,7 +2303,8 @@ function Field({
       return (
         <div className="bp-field" data-field={id}>
           {spec.label && <span className="bp-field-label">{spec.label}</span>}
-          <ColorField value={String(value)} onChange={onChange} none="The app's own accent" />
+          <ColorField value={String(value)} onChange={onChange} none={spec.none ?? "The app's own accent"} />
+          {spec.hint && <Hint text={spec.hint} />}
         </div>
       );
     case 'game':
@@ -1783,21 +2319,37 @@ function Field({
         <div className="bp-field" data-field={id}>
           {spec.label && <span className="bp-field-label">{spec.label}</span>}
           <KeysField spec={spec} value={value} onChange={onChange} />
-          {spec.hint && <span className="bp-hint">{spec.hint}</span>}
+          {spec.hint && <Hint text={spec.hint} />}
         </div>
       );
     case 'longtext':
-      control = <textarea rows={2} value={String(value)} placeholder={spec.placeholder} onChange={(e) => onChange(e.target.value)} aria-label={spec.label} />;
+      control = (
+        <textarea
+          ref={box}
+          rows={rowsFor(String(value))}
+          value={String(value)}
+          placeholder={spec.placeholder}
+          onChange={(e) => {
+            onChange(e.target.value);
+            if ((e.nativeEvent as InputEvent).data === '{') setPicking('typed');
+          }}
+          aria-label={spec.label}
+        />
+      );
       break;
     default: {
-      // A Set box's name offers the variables there are, so it can be picked rather than spelled.
-      const names = nodeSpec.type === 'set-variable' && spec.key === 'name' ? Object.keys(variables) : [];
+      // A Set box's name offers the variables there are, and a list's the lists, so it can be picked rather than spelled.
+      const names = nodeSpec.type === 'set-variable' && spec.key === 'name' ? Object.keys(variables) : namesList ? lists : [];
       control = (
         <>
           <input
+            ref={box}
             value={String(value)}
             placeholder={spec.placeholder}
-            onChange={(e) => onChange(e.target.value)}
+            onChange={(e) => {
+              onChange(e.target.value);
+              if ((e.nativeEvent as InputEvent).data === '{') setPicking('typed');
+            }}
             aria-label={spec.label}
             list={names.length ? `${id}-names` : undefined}
           />
@@ -1813,17 +2365,142 @@ function Field({
     }
   }
   // The run's words, and every variable, since a text box fills in both.
-  const words = [...new Set([...placeholders, ...Object.keys(variables)])];
-  const saysWords = (spec.kind === 'text' || spec.kind === 'longtext') && nodeSpec.kind === 'action' && words.length > 0;
+  const fromRun = [...new Set(placeholders)];
+  const fromVariables = Object.keys(variables).filter((name) => !fromRun.includes(name));
+  const saysWords =
+    (spec.kind === 'text' || spec.kind === 'longtext') &&
+    nodeSpec.kind === 'action' &&
+    fromRun.length + fromVariables.length > 0 &&
+    spec.key !== 'note' &&
+    spec.key !== 'name' &&
+    spec.key !== 'saveAs' &&
+    spec.key !== 'picture' &&
+    !namesList;
+  if (!saysWords) {
+    return (
+      <label className="bp-field" data-field={id}>
+        {spec.label && <span className="bp-field-label">{spec.label}</span>}
+        {control}
+        {spec.hint && <Hint text={spec.hint} />}
+      </label>
+    );
+  }
+  /** Put `{word}` where the text's cursor was, or finish the { just typed there. */
+  const putWord = (word: string) => {
+    const el = box.current;
+    const text = String(value);
+    const start = el?.selectionStart ?? text.length;
+    const end = el?.selectionEnd ?? start;
+    const add = picking === 'typed' && text[start - 1] === '{' ? `${word}}` : `{${word}}`;
+    onChange(text.slice(0, start) + add + text.slice(end));
+    setPicking(null);
+    setTimeout(() => {
+      el?.focus();
+      el?.setSelectionRange(start + add.length, start + add.length);
+    }, 0);
+  };
+  // A div: a label would hand a click on the words button to the text box.
   return (
-    <label className="bp-field" data-field={id}>
-      {spec.label && <span className="bp-field-label">{spec.label}</span>}
+    <div className="bp-field" data-field={id}>
+      <span className="bp-field-head">
+        {spec.label && <span className="bp-field-label">{spec.label}</span>}
+        <button
+          type="button"
+          className="bp-words-button"
+          onClick={() => setPicking(picking ? null : 'button')}
+          aria-expanded={picking !== null}
+          title="Put in a {word}: something this run gives, or a variable. Typing { does it too."
+        >
+          {'{ }'}
+        </button>
+      </span>
       {control}
-      {spec.hint && <span className="bp-hint">{spec.hint}</span>}
-      {saysWords && spec.key !== 'note' && spec.key !== 'name' && spec.key !== 'saveAs' && (
-        <span className="bp-hint">Can use {words.map((p) => `{${p}}`).join(' ')}</span>
-      )}
-    </label>
+      {picking && <WordsPicker run={fromRun} variables={fromVariables} onPick={putWord} onClose={() => setPicking(null)} />}
+      {spec.hint && <Hint text={spec.hint} />}
+    </div>
+  );
+}
+
+/** How tall a text area starts: as many lines as it has, from two to twelve. */
+function rowsFor(text: string): number {
+  const lines = text.split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(line.length / 34)), 0);
+  return Math.min(12, Math.max(2, lines));
+}
+
+/** A box's hint: two lines, and the rest while its field is being used, or on hovering. */
+function Hint({ text }: { text: string }): ReactNode {
+  return (
+    <span className="bp-hint" title={text}>
+      {text}
+    </span>
+  );
+}
+
+/**
+ * The {words} a text box can use, in place of listing them all under it: the
+ * run's own and the variables, found by typing, put in with a click or Enter.
+ */
+function WordsPicker({ run, variables, onPick, onClose }: { run: string[]; variables: string[]; onPick: (word: string) => void; onClose: () => void }): ReactNode {
+  const [query, setQuery] = useState('');
+  const here = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    // A press anywhere else closes it; one on its own button is that button's to toggle.
+    const away = (event: PointerEvent) => {
+      const target = event.target as Node;
+      const field = here.current?.closest('.bp-field');
+      if (here.current?.contains(target) || field?.querySelector('.bp-words-button')?.contains(target)) return;
+      close.current();
+    };
+    document.addEventListener('pointerdown', away, true);
+    return () => document.removeEventListener('pointerdown', away, true);
+  }, []);
+  const q = query.trim().toLowerCase();
+  const fits = (word: string) => !q || word.toLowerCase().includes(q);
+  const groups: Array<[string, string[]]> = [
+    ['This run gives', run.filter(fits)],
+    ['Variables', variables.filter(fits)],
+  ];
+  const first = groups.flatMap(([, words]) => words)[0];
+  return (
+    <div className="bp-words" ref={here} onPointerDown={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+      <input
+        className="bp-words-find"
+        autoFocus
+        value={query}
+        placeholder="Find a word…"
+        aria-label="Find a word to put in"
+        onChange={(e) => setQuery(e.target.value.replace(/[{}]/g, ''))}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && first) {
+            e.preventDefault();
+            onPick(first);
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            onClose();
+          }
+        }}
+      />
+      <div className="bp-words-list">
+        {groups.map(
+          ([title, words]) =>
+            words.length > 0 && (
+              <div key={title} className="bp-words-group">
+                <span className="bp-words-title">{title}</span>
+                <span className="bp-words-chips">
+                  {words.map((word) => (
+                    <button key={word} type="button" onClick={() => onPick(word)}>
+                      {word}
+                    </button>
+                  ))}
+                </span>
+              </div>
+            )
+        )}
+        {!first && <p className="bp-hint">No word has “{query.trim()}” in it.</p>}
+      </div>
+    </div>
   );
 }
 
@@ -1926,6 +2603,173 @@ function AddMenu({ onPick, onClose }: { onPick: (spec: NodeSpec) => void; onClos
               </section>
             ))}
       </div>
+    </div>
+  );
+}
+
+/** One line for a folded box: what its first few fields that say something are set to. */
+function foldedSummary(spec: NodeSpec, node: GraphNode): string {
+  const said: string[] = [];
+  for (const f of spec.fields) {
+    if (f.hidden || !fieldShown(f, node.fields)) continue;
+    const value = node.fields[f.key] ?? f.default;
+    if (value === '' || f.kind === 'timeline' || f.kind === 'sound' || f.kind === 'voice') continue;
+    const shown = f.kind === 'choice' ? (f.options?.find((o) => o.id === String(value))?.label ?? String(value)) : String(value).split('\n')[0]!;
+    said.push(f.kind === 'choice' ? shown : `${f.label ? `${f.label}: ` : ''}${shown}`);
+    if (said.join(' · ').length > 90) break;
+  }
+  return said.join(' · ');
+}
+
+const SIDES = [
+  ['left', 'Left'],
+  ['right', 'Right'],
+  ['top', 'Top'],
+  ['bottom', 'Bottom'],
+] as const;
+
+const tenth = (n: number) => Math.round(n * 10) / 10;
+
+/**
+ * "Part of it" on the boxes that look at a window: the part drawn as a box in
+ * a little window, to drag out afresh or move, with what it leaves out typed
+ * in one row under it, and a sheet on the PC itself to draw it over the real
+ * thing. What is stored is still the four percentages, so nothing that reads
+ * them changed. The little window is 16:9, which is a guess at the window's
+ * shape, and says so by being only a frame.
+ */
+function AreaField({ fields, onFields }: { fields: GraphNode['fields']; onFields: (patch: Record<string, string | number>) => void }): ReactNode {
+  const given: Trim = { left: Number(fields.left) || 0, right: Number(fields.right) || 0, top: Number(fields.top) || 0, bottom: Number(fields.bottom) || 0 };
+  const [draft, setDraft] = useState<Trim | null>(null);
+  const [onPc, setOnPc] = useState(false);
+  const [note, setNote] = useState<{ text: string; warn: boolean } | null>(null);
+  const frame = useRef<HTMLDivElement>(null);
+  const hold = useRef<{ move: boolean; x: number; y: number; from: Trim } | null>(null);
+  const drawingNow = useRef(false);
+  const trim = draft ?? given;
+
+  // Leaving the board takes a sheet that is still up away.
+  useEffect(
+    () => () => {
+      if (drawingNow.current) void blueprints.stopDrawing().catch(() => undefined);
+    },
+    []
+  );
+
+  const at = (event: ReactPointerEvent) => {
+    const r = frame.current!.getBoundingClientRect();
+    const share = (v: number) => Math.min(100, Math.max(0, v * 100));
+    return { x: share((event.clientX - r.left) / r.width), y: share((event.clientY - r.top) / r.height) };
+  };
+  const down = (event: ReactPointerEvent) => {
+    event.stopPropagation();
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const p = at(event);
+    const inside = p.x > trim.left && p.x < 100 - trim.right && p.y > trim.top && p.y < 100 - trim.bottom;
+    hold.current = { move: inside, ...p, from: trim };
+  };
+  const move = (event: ReactPointerEvent) => {
+    const h = hold.current;
+    if (!h) return;
+    const p = at(event);
+    if (!h.move) return setDraft(trimOfBox(boxBetween(h, p, 100, 100), 100, 100));
+    const wide = 100 - h.from.left - h.from.right;
+    const tall = 100 - h.from.top - h.from.bottom;
+    const left = tenth(Math.min(100 - wide, Math.max(0, h.from.left + p.x - h.x)));
+    const top = tenth(Math.min(100 - tall, Math.max(0, h.from.top + p.y - h.y)));
+    setDraft({ left, right: tenth(100 - wide - left), top, bottom: tenth(100 - tall - top) });
+  };
+  const up = () => {
+    const d = draft;
+    hold.current = null;
+    setDraft(null);
+    // A click that drew nothing changes nothing.
+    if (d && 100 - d.left - d.right >= 1 && 100 - d.top - d.bottom >= 1) onFields({ ...d });
+  };
+
+  const drawOnPc = async () => {
+    setOnPc(true);
+    drawingNow.current = true;
+    setNote({ text: "On your PC now: drag over the part, on the dimmed sheet over the window. A right click there gives up.", warn: false });
+    try {
+      const answer = await blueprints.drawArea(String(fields.which ?? 'front'), String(fields.game ?? ''), String(fields.picture ?? ''), given);
+      if (!answer.drawn) setNote({ text: 'Given up, so nothing changed.', warn: false });
+      else {
+        onFields({ ...answer.drawn.trim });
+        setNote(
+          answer.drawn.byWindow
+            ? null
+            : {
+                text:
+                  String(fields.which ?? 'front') === 'front'
+                    ? 'Drawn over your main screen, as if the window in front filled it: the PC cannot tell which window that will be.'
+                    : 'Drawn over your main screen, as if the window filled it: it was not open.',
+                warn: false,
+              }
+        );
+      }
+    } catch (error) {
+      setNote({ text: (error as Error).message, warn: true });
+    } finally {
+      drawingNow.current = false;
+      setOnPc(false);
+    }
+  };
+
+  const wide = tenth(100 - trim.left - trim.right);
+  const tall = tenth(100 - trim.top - trim.bottom);
+  return (
+    <div className="bp-field bp-area" data-field="area">
+      <span className="bp-field-label">The part it looks at</span>
+      <div
+        ref={frame}
+        className="bp-area-frame"
+        onPointerDown={down}
+        onPointerMove={move}
+        onPointerUp={up}
+        onPointerCancel={up}
+        role="img"
+        aria-label={`The part: ${wide}% wide and ${tall}% tall, leaving out ${trim.left}% on the left, ${trim.right}% on the right, ${trim.top}% at the top and ${trim.bottom}% at the bottom`}
+      >
+        <span className="bp-area-box" style={{ left: `${trim.left}%`, top: `${trim.top}%`, width: `${wide}%`, height: `${tall}%` }} />
+      </div>
+      <span className="bp-hint">
+        Drag in the frame to draw it, or drag the box to move it. {wide}% wide, {tall}% tall.
+      </span>
+      <span className="bp-area-sides">
+        {SIDES.map(([side, label]) => (
+          <label key={side}>
+            <span>{label}</span>
+            <input
+              key={trim[side]}
+              defaultValue={trim[side]}
+              inputMode="decimal"
+              aria-label={`Leave out, ${side} (%)`}
+              onBlur={(e) => {
+                const n = Number(e.target.value.replace('%', '').replace(',', '.'));
+                if (e.target.value.trim() !== '' && Number.isFinite(n)) onFields({ [side]: tenth(Math.min(95, Math.max(0, n))) });
+                else e.target.value = String(trim[side]);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+              }}
+            />
+          </label>
+        ))}
+      </span>
+      <span className="bp-hint">What to leave out on each side, in %.</span>
+      <span className="bp-area-pc">
+        <button type="button" className="bp-hear" disabled={onPc} onClick={() => void drawOnPc()}>
+          {onPc ? 'Drawing on your PC…' : '✎ Draw it on my PC'}
+        </button>
+        {onPc && (
+          <button type="button" className="bp-hear" onClick={() => void blueprints.stopDrawing().catch((e: Error) => setNote({ text: e.message, warn: true }))}>
+            Give up
+          </button>
+        )}
+      </span>
+      {note && <p className={`bp-note${note.warn ? ' warn' : ''}`}>{note.text}</p>}
     </div>
   );
 }

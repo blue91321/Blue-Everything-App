@@ -19,6 +19,7 @@
  */
 import { useLayoutEffect } from 'react';
 import { holdUpdates } from '@app/live';
+import { scrollToY } from '@app/zoom';
 
 /** Readers and waiting screens open now: moving from one to the next overlaps. */
 let holders = 0;
@@ -54,9 +55,9 @@ export function repaintSoon(): void {
     const y = window.scrollY;
     const max = document.documentElement.scrollHeight - window.innerHeight;
     if (max < 1) return;
-    window.scrollTo(0, y < max ? y + 1 : y - 1);
+    scrollToY(y < max ? y + 1 : y - 1);
     setTimeout(() => {
-      if (holders === 0) window.scrollTo(0, y);
+      if (holders === 0) scrollToY(y);
     }, 30);
   }, 60);
 }

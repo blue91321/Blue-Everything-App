@@ -4,6 +4,7 @@
  */
 import { apiRequest } from '@app/api';
 import type { Blueprint, Graph, Step } from './engine';
+import type { ListItem } from './lists';
 
 export type { Blueprint, Graph, GraphNode, Step, Wire } from './engine';
 
@@ -45,12 +46,20 @@ export interface State {
   switchesOn?: string[];
   /** Every variable "Set a variable" keeps, and what it holds. Absent from a server older than them. */
   variables?: Record<string, number | string>;
+  /** Every list, how many are in it, and the first of them. Absent from a server older than them. */
+  lists?: KeptList[];
   /**
    * Whether each can start now, by id: on, idle (waiting for something, like
    * its game being open), disabled (cannot as things are set, like voice
    * being off), off or stopped, and why. Absent from a server older than it.
    */
   statuses?: Record<string, BlueprintStatus>;
+}
+
+export interface KeptList {
+  name: string;
+  count: number;
+  first: ListItem[];
 }
 
 export interface BlueprintStatus {
@@ -78,5 +87,18 @@ export const blueprints = {
     remove: (id: string) => apiRequest<void>(`/api/blueprints/folders/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   },
   forgetVariable: (name: string) => apiRequest<void>(`/api/blueprints/variables/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  forgetList: (name: string) => apiRequest<void>(`/api/blueprints/lists/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  /** Put a picture's box up on the PC to be placed, or take it away again. */
+  pictureBox: (name: string, opacity: number, on: boolean) =>
+    apiRequest<{ byGame: boolean }>('/api/blueprints/picture-box', { method: 'POST', ...json({ name, opacity, on }) }),
+  /** Put a sheet over the window a box looks at, to drag out the part it is to look at; null if it was given up. */
+  drawArea: (which: string, game: string, picture: string, trim: { left: number; right: number; top: number; bottom: number }) =>
+    apiRequest<{ drawn: { trim: { left: number; right: number; top: number; bottom: number }; byWindow: boolean } | null }>('/api/blueprints/draw-area', {
+      method: 'POST',
+      ...json({ which, game, picture, trim }),
+      // It waits on somebody drawing, for up to three minutes.
+      signal: AbortSignal.timeout(4 * 60_000),
+    }),
+  stopDrawing: () => apiRequest<{ ok: boolean }>('/api/blueprints/draw-area', { method: 'POST', ...json({ stop: true }) }),
   stop: (id: string) => apiRequest<{ stopped: number }>(`/api/blueprints/${encodeURIComponent(id)}/stop`, { method: 'POST', ...json({}) }),
 };

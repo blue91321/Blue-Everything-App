@@ -203,6 +203,11 @@ export function forgetChapter(seriesId: string, chapterId: string): boolean {
   return true;
 }
 
+/** The chapters of one series the reading cache has any pictures of, by id. */
+export function cachedChapterIds(seriesId: string): Set<string> {
+  return new Set(readIndex().chapters.filter((c) => c.seriesId === seriesId && Object.keys(c.stored).length > 0).map((c) => c.chapterId));
+}
+
 /** Is this chapter in the ten, with every page already on disk? */
 export function chapterIsComplete(seriesId: string, chapterId: string): boolean {
   const e = readIndex().chapters.find((c) => c.seriesId === seriesId && c.chapterId === chapterId);

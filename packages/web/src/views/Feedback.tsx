@@ -78,9 +78,19 @@ function when(at: number): string {
   return new Date(at).toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
+/** The versions the server has run and when each began, so "since I updated" says from what (`version-history.ts`). */
+function updatesLine(session: Session): string {
+  const seen = session.versions ?? [];
+  if (seen.length === 0) return 'Updates: not recorded (a server older than 0.6.6)';
+  const day = (at: number) => new Date(at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  const list = seen.map((v) => `${v.version} (${day(v.since)})`).join(' → ');
+  return seen.length === 1 ? `Updates: ${list}, the first recorded` : `Updates: ${list}`;
+}
+
 function diagnosticsText(session: Session, offline: boolean): string {
   const lines = [
     `Version: ${session.version ?? 'unknown (an older server)'}`,
+    updatesLine(session),
     `Server: ${session.copy ? "a friend's copy" : 'their own'}${session.local ? ', on this computer' : ''}`,
     `Device: ${deviceLine()}`,
     `Screen: ${window.innerWidth}×${window.innerHeight} at ${Math.round(window.devicePixelRatio * 10) / 10}×`,

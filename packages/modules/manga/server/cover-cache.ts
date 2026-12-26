@@ -19,6 +19,7 @@ import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { dataDir, writeFileAtomic } from '@everything/server/module-api';
 import { shrinkTo } from './compress.js';
+import { isTestMangaId } from './test-source.js';
 
 const DIR = join(dataDir, 'manga-covers');
 /** A copy older than this is fetched again in the background; it is still served meanwhile. */
@@ -109,6 +110,13 @@ export const hasKeptCover = (key: string) => existsSync(fileFor(key));
 
 /** Covers fetched ahead of the screen per sweep, one at a time: each is a request to a site or to Suwayomi. */
 const WARM_PER_SWEEP = 40;
+/**
+ * A cover that could not be fetched is left a day before the sweep asks again.
+ * Some sites have none to give, and those were asked for every half hour for
+ * ever. In memory: a restart asking once more costs one request each.
+ */
+const AGAIN_AFTER_MS = 24 * 60 * 60_000;
+const refusedAt = new Map<string, number>();
 
 /**
  * Keeps the covers of library series that have no copy yet, a few each sweep,
@@ -120,20 +128,25 @@ const WARM_PER_SWEEP = 40;
 export async function warmCovers(
   series: ReadonlyArray<{ coverUrl: string | null; source: { adapter: string; mangaId: string } | null }>,
   suwayomiUrl: string | null,
-  mangadex: (url: string) => Promise<Cover>
+  mangadex: (url: string) => Promise<Cover>,
+  now = Date.now()
 ): Promise<number> {
   let warmed = 0;
+  const resting = (key: string) => now - (refusedAt.get(key) ?? 0) < AGAIN_AFTER_MS;
   for (const s of series) {
     if (warmed >= WARM_PER_SWEEP) break;
+    // The test series are drawn by this app, so Suwayomi has no cover for them.
+    if (isTestMangaId(s.source?.mangaId)) continue;
+    let key = '';
     try {
       if (s.coverUrl) {
-        const key = `mangadex:${s.coverUrl}`;
-        if (hasKeptCover(key)) continue;
+        key = `mangadex:${s.coverUrl}`;
+        if (hasKeptCover(key) || resting(key)) continue;
         await keptCover(key, () => mangadex(s.coverUrl!));
         warmed += 1;
       } else if (suwayomiUrl && s.source?.adapter === 'suwayomi' && /^\d+$/.test(s.source.mangaId)) {
-        const key = `thumb:${s.source.mangaId}`;
-        if (hasKeptCover(key)) continue;
+        key = `thumb:${s.source.mangaId}`;
+        if (hasKeptCover(key) || resting(key)) continue;
         await keptCover(key, async () => {
           const response = await fetch(`${suwayomiUrl}/api/v1/manga/${s.source!.mangaId}/thumbnail`, { signal: AbortSignal.timeout(30_000) });
           if (!response.ok) throw new Error(`the source answered ${response.status}`);
@@ -142,7 +155,8 @@ export async function warmCovers(
         warmed += 1;
       }
     } catch {
-      // Tried again next sweep; the screen asks for it meanwhile as before.
+      // Tried again tomorrow; the screen asks for it meanwhile as before.
+      refusedAt.set(key, now);
     }
   }
   return warmed;

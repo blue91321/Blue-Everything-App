@@ -22,16 +22,15 @@
  * plain string rather than binding it, which was measured too.
  *
  * Output goes to `logs/<log>` through PowerShell's own `*>>`; see the tray's
- * notes in CLAUDE.md for why not a redirect on the cmd line.
+ * notes in CLAUDE.md for why not a redirect on the cmd line. The command is in
+ * `shared/src/launch.ts`, which the tray uses too, and a log something else has
+ * open does not stop the script.
  */
 import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { launchArgs, launchEnv } from '@everything/shared/launch';
 import { repoRoot } from './paths.js';
-
-const COMMAND =
-  '$p = @{}; (ConvertFrom-Json $env:EVERYTHING_LAUNCH_PARAMS).psobject.Properties | ForEach-Object { $p[$_.Name] = $_.Value }; ' +
-  '& $env:EVERYTHING_LAUNCH_SCRIPT @p *>> $env:EVERYTHING_LAUNCH_LOG';
 
 export function launchScript(
   script: string,
@@ -42,16 +41,14 @@ export function launchScript(
   mkdirSync(resolve(repoRoot, 'logs'), { recursive: true });
   const child = spawn(
     'cmd.exe',
-    ['/c', 'start', '/b', '', 'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', COMMAND],
+    launchArgs(),
     {
       cwd: repoRoot,
       detached: true,
       stdio: 'ignore',
       env: {
         ...process.env,
-        EVERYTHING_LAUNCH_SCRIPT: script,
-        EVERYTHING_LAUNCH_PARAMS: JSON.stringify(params),
-        EVERYTHING_LAUNCH_LOG: resolve(repoRoot, 'logs', log),
+        ...launchEnv(script, params, resolve(repoRoot, 'logs', log)),
       },
     }
   );

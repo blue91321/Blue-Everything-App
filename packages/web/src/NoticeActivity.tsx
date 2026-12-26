@@ -15,7 +15,7 @@ export function NoticeActivityExplained() {
     <p>
       On a PC, Blue Everything can notice what you're doing (which window is in front, and whether a game is running), so a
       reminder waits for the end of a match instead of landing in the middle of it. It never records the screen or what you
-      type, and window names are kept by this Blue Everything for 90 days and sent nowhere else.
+      type (a blueprint you make can compare pictures of a window, which are never saved or sent), and window names are kept by this Blue Everything for 90 days and sent nowhere else.
     </p>
   );
 }

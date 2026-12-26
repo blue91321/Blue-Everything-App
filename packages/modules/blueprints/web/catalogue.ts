@@ -2,7 +2,7 @@
  * Every kind of box a blueprint can hold: what it is called, what you fill in,
  * and which wires leave it.
  *
- * **Imports only `keys.ts` and `maths.ts`, which import nothing**, so the server and the
+ * **Imports only files with no imports of their own** (`keys.ts`, `lists.ts`, `maths.ts`…), so the server and the
  * screen read the same list: the server to check what it is given and run it,
  * the screen to draw it. Two lists would be two answers to "what does this box
  * do", and the first to drift would be one that saves fine and then does
@@ -29,6 +29,7 @@
  * letter its sum uses. A number wired in wins over the one typed.
  */
 import { normalKeys, parseTimeline } from './keys.js';
+import { COLOR_NAMES, MOST_ITEMS, NUMBER_TESTS, ALONE_TESTS, TEXT_TESTS } from './lists.js';
 import { lettersOf } from './maths.js';
 import { parseSoundShape, soundShapeText } from './sound-design.js';
 import { parseVoiceEdit, VOICES, voiceEditText } from './speech.js';
@@ -54,9 +55,11 @@ export interface FieldSpec {
   mouse?: boolean;
   /** Shown under the box, small. */
   hint?: string;
+  /** For a color: what having none picked means. The app's own accent, unless said. */
+  none?: string;
   placeholder?: string;
   /** Shown only while another field of the box has one of these values (or, with `or`, while a second one does). */
-  showWhen?: { key: string; is: string[]; or?: { key: string; is: string[] } };
+  showWhen?: { key: string; is: string[]; or?: { key: string; is: string[] }; and?: { key: string; is: string[] } };
   /**
    * For `game`: what leaving it empty means ("any game"). A box that only asks
    * about a game offers every game on the list, not just the ones it can start.
@@ -171,6 +174,28 @@ const MEDIA = [
   { id: 'volumedown', label: 'Volume down' },
   { id: 'mute', label: 'Mute / unmute' },
 ];
+
+/** What one thing from a list gives, after "Get one from a list" and inside "For each in a list". */
+const ITEM_WORDS = [
+  { key: 'item', label: 'its text' },
+  { key: 'item_length', label: 'how many letters it has' },
+  { key: 'item_x', label: 'how far across the window it is, in percent' },
+  { key: 'item_y', label: 'how far down the window it is, in percent' },
+  { key: 'item_width', label: 'how wide it is, in percent of the window' },
+  { key: 'item_height', label: 'how tall it is, in percent of the window' },
+  { key: 'item_color', label: 'its color, as #rrggbb' },
+  { key: 'item_color_name', label: 'its color in a word: red' },
+  { key: 'item_behind', label: 'the color behind it, as #rrggbb' },
+  { key: 'item_behind_name', label: 'the color behind it in a word' },
+  { key: 'item_note', label: 'what stands out about it, when a word file says' },
+];
+
+/** The parts of a list's things that are numbers. */
+const NUMBER_PARTS = ['length', 'x', 'y', 'height', 'width', 'info'];
+/** Those that are words, to be looked for text in. */
+const WORD_PARTS = ['text', 'says'];
+/** The tests of some text that need something to look for. */
+const WITH_WORDS = TEXT_TESTS.map((t) => t.id).filter((id) => !ALONE_TESTS.includes(id));
 
 const DAYS = [
   { id: 'every', label: 'Every day' },
@@ -485,6 +510,47 @@ export const NODES: NodeSpec[] = [
     outputs: THEN,
   },
 
+  {
+    type: 'on-picture-button',
+    kind: 'event',
+    label: 'When I press a button in a box',
+    glyph: '🔲',
+    blurb: 'A button "Write a picture" put on a picture you are showing in a box. Pressing one leaves the game in front, with the keyboard.',
+    fields: [
+      { key: 'name', label: 'Picture', kind: 'text', default: 'words', placeholder: 'words' },
+      {
+        key: 'row',
+        label: 'From',
+        kind: 'choice',
+        options: [
+          { id: 'any', label: 'anywhere on it' },
+          { id: 'first', label: 'the buttons above it' },
+          { id: 'second', label: 'the second row' },
+          { id: 'third', label: 'the third row' },
+          { id: 'corner', label: 'the corner' },
+        ],
+        default: 'any',
+      },
+      { key: 'button', label: 'Button', kind: 'text', default: '', placeholder: 'any of them', hint: 'What it says on it. Empty hears them all: {button_number} is which one of its row.' },
+      {
+        key: 'mouse',
+        label: 'Pressed with',
+        kind: 'choice',
+        options: [
+          { id: 'left', label: 'a left click' },
+          { id: 'right', label: 'a right click' },
+          { id: 'either', label: 'either' },
+        ],
+        default: 'left',
+      },
+    ],
+    outputs: THEN,
+    gives: [
+      { key: 'button', label: 'what it says on it' },
+      { key: 'button_number', label: 'which one it is, from 1' },
+    ],
+  },
+
   /* ---- Check ---------------------------------------------------------- */
   {
     type: 'if-doing',
@@ -572,6 +638,42 @@ export const NODES: NodeSpec[] = [
         placeholder: 'w, mouse4, mouse1',
         mouse: true,
       },
+    ],
+    outputs: YES_NO,
+  },
+  {
+    type: 'if-picture',
+    kind: 'branch',
+    label: 'Do pictures differ?',
+    glyph: '🔍',
+    blurb: 'Whether a window has changed between two pictures of it. With a repeat, it can wait for something to happen on the screen.',
+    fields: [
+      { key: 'a', label: 'Is', kind: 'text', default: 'now', placeholder: 'now' },
+      { key: 'b', label: 'Different from', kind: 'text', default: 'before', placeholder: 'before' },
+      { key: 'least', label: 'By at least (%)', kind: 'number', default: 1, min: 0.1, max: 100, step: 0.1 },
+    ],
+    outputs: YES_NO,
+  },
+  {
+    type: 'if-list',
+    kind: 'branch',
+    label: 'Is it in a list?',
+    glyph: '📋',
+    blurb: 'Whether a list has something in it: text you give, or anything at all.',
+    fields: [
+      { key: 'list', label: 'Does', kind: 'text', default: 'found', placeholder: 'found' },
+      {
+        key: 'ask',
+        label: 'Have',
+        kind: 'choice',
+        options: [
+          { id: 'text', label: 'one whose text' },
+          { id: 'any', label: 'anything in it' },
+        ],
+        default: 'text',
+      },
+      { key: 'test', label: '', kind: 'choice', options: TEXT_TESTS, default: 'has', showWhen: { key: 'ask', is: ['text'] } },
+      { key: 'value', label: '', kind: 'text', default: '', placeholder: 'victory', showWhen: { key: 'ask', is: ['text'], and: { key: 'test', is: WITH_WORDS } } },
     ],
     outputs: YES_NO,
   },
@@ -774,6 +876,29 @@ export const NODES: NodeSpec[] = [
       { id: 'done', label: 'After the last' },
     ],
     gives: [{ key: 'count', label: 'which time this is, from 1' }],
+  },
+  {
+    type: 'list-each',
+    kind: 'logic',
+    label: 'For each in a list',
+    glyph: '🔁',
+    blurb: 'Runs what follows "Each" once for every one in a list, in order, as {item}, with {item_x}, {item_y} and {item_color} for where it is and its color.',
+    fields: [{ key: 'list', label: 'List', kind: 'text', default: 'found', placeholder: 'found' }],
+    outputs: [
+      { id: 'each', label: 'Each' },
+      { id: 'done', label: 'After the last' },
+    ],
+    gives: [...ITEM_WORDS, { key: 'count', label: 'which one it is, from 1' }],
+  },
+  {
+    type: 'list-count',
+    kind: 'logic',
+    label: 'How many in a list',
+    glyph: '#️⃣',
+    blurb: 'How many a list holds, as a number to wire into a sum, a Repeat or anything else that takes one. 0 when there is no such list yet.',
+    fields: [{ key: 'list', label: 'List', kind: 'text', default: 'found', placeholder: 'found' }],
+    outputs: [{ id: 'value', label: 'Number', value: true, number: true }],
+    pure: true,
   },
   {
     type: 'sequence',
@@ -1144,6 +1269,15 @@ export const NODES: NodeSpec[] = [
     outputs: THEN,
   },
   {
+    type: 'stop-others',
+    kind: 'action',
+    label: 'Stop my other runs',
+    glyph: '🛑',
+    blurb: 'Ends anything else this blueprint is still doing, and carries on. For when several boxes can start it and only the latest should count.',
+    fields: [],
+    outputs: THEN,
+  },
+  {
     type: 'press-keys',
     kind: 'action',
     label: 'Press keys',
@@ -1254,6 +1388,705 @@ export const NODES: NodeSpec[] = [
     outputs: THEN,
   },
   {
+    // Pictures of windows (2026-12-16): general pieces, kept by name as
+    // variables are, rather than a box for the one game that asked for them.
+    type: 'picture-take',
+    kind: 'action',
+    label: 'Take a picture',
+    glyph: '📸',
+    blurb: 'Of a window on the PC, kept under a name for the other picture boxes. Pictures stay in the PC\'s memory, and are never saved or sent.',
+    fields: [
+      { key: 'name', label: 'Call it', kind: 'text', default: 'now', placeholder: 'now' },
+      {
+        key: 'which',
+        label: 'Of',
+        kind: 'choice',
+        options: [
+          { id: 'front', label: 'the window in front' },
+          { id: 'game', label: 'a game I pick' },
+        ],
+        default: 'front',
+      },
+      { key: 'game', label: 'Game', kind: 'game', default: '', anyGame: 'pick a game…', showWhen: { key: 'which', is: ['game'] } },
+      {
+        key: 'when',
+        label: 'When',
+        kind: 'choice',
+        options: [
+          { id: 'now', label: 'right away' },
+          { id: 'still', label: 'once it holds still (2 seconds at most)' },
+        ],
+        default: 'now',
+      },
+      {
+        key: 'as',
+        label: 'It is',
+        kind: 'choice',
+        options: [
+          { id: 'moment', label: 'how it looks at that moment' },
+          { id: 'normal', label: 'how it normally looks' },
+        ],
+        default: 'moment',
+        hint: '"Normally" is for comparing others with: if it was taken too soon, or what changed goes back to something else, it is taken again by itself.',
+      },
+      {
+        key: 'area',
+        label: 'How much of it',
+        kind: 'choice',
+        options: [
+          { id: 'all', label: 'the whole window' },
+          { id: 'part', label: 'part of it' },
+        ],
+        default: 'all',
+      },
+      { key: 'left', label: 'Leave out, left (%)', kind: 'number', default: 0, min: 0, max: 90, step: 0.1, wire: false, hidden: true },
+      { key: 'right', label: 'Leave out, right (%)', kind: 'number', default: 0, min: 0, max: 90, step: 0.1, wire: false, hidden: true },
+      { key: 'top', label: 'Leave out, top (%)', kind: 'number', default: 0, min: 0, max: 90, step: 0.1, wire: false, hidden: true },
+      { key: 'bottom', label: 'Leave out, bottom (%)', kind: 'number', default: 0, min: 0, max: 90, step: 0.1, wire: false, hidden: true },
+    ],
+    outputs: THEN,
+  },
+  {
+    type: 'picture-keep',
+    kind: 'action',
+    label: 'Keep the difference',
+    glyph: '🧩',
+    blurb: 'Compares two pictures and keeps only what differs, as a picture of its own. Added to one already there, it gathers what several were different by.',
+    fields: [
+      { key: 'a', label: 'What is different in', kind: 'text', default: 'now', placeholder: 'now' },
+      { key: 'b', label: 'From', kind: 'text', default: 'before', placeholder: 'before' },
+      { key: 'into', label: 'Keep it as', kind: 'text', default: 'changes', placeholder: 'changes' },
+      {
+        key: 'how',
+        label: 'If there is one already',
+        kind: 'choice',
+        options: [
+          { id: 'add', label: 'add to it' },
+          { id: 'fresh', label: 'start it over' },
+        ],
+        default: 'add',
+      },
+    ],
+    outputs: THEN,
+    gives: [{ key: 'different', label: 'how much was different, in percent' }],
+  },
+  {
+    type: 'picture-show',
+    kind: 'action',
+    label: 'Show a picture',
+    glyph: '🖼️',
+    blurb: 'Draws it on the screen, on top of the window it was taken of. It stays, and keeps up with the picture, until "Forget a picture"; hidden while another window is in front.',
+    fields: [
+      { key: 'name', label: 'Picture', kind: 'text', default: 'changes', placeholder: 'changes' },
+      {
+        key: 'show',
+        label: 'Where',
+        kind: 'choice',
+        options: [
+          { id: 'over', label: 'where it was taken' },
+          { id: 'box', label: 'in a box I can move' },
+        ],
+        default: 'over',
+        hint: 'Where it was taken, clicks go through it. A box is dragged to move it, and by its edges to resize it; it can go on another screen, and comes back where you left it.',
+      },
+      { key: 'opacity', label: 'How solid (%)', kind: 'number', default: 75, min: 10, max: 100, slider: true, wire: false },
+    ],
+    outputs: THEN,
+  },
+  {
+    type: 'picture-forget',
+    kind: 'action',
+    label: 'Forget a picture',
+    glyph: '🧽',
+    blurb: 'Takes it off the screen and lets go of it. Fine when there is none.',
+    fields: [{ key: 'name', label: 'Picture', kind: 'text', default: '', placeholder: 'all of them' }],
+    outputs: THEN,
+  },
+  {
+    type: 'picture-write',
+    kind: 'action',
+    label: 'Write a picture',
+    glyph: '🪧',
+    blurb: 'Writes words out as a picture, for "Show a picture" to put on the screen: over a game, in a box you can move and resize. Writing it again changes what is showing.',
+    fields: [
+      { key: 'name', label: 'Call it', kind: 'text', default: 'words', placeholder: 'words' },
+      {
+        key: 'words',
+        label: 'What it says',
+        kind: 'longtext',
+        default: '{list}',
+        placeholder: '# Words you can make\n{list}',
+        hint: 'A line starting with # is a heading. " | " in a line starts the next column.',
+      },
+      {
+        key: 'buttons',
+        label: 'Buttons above it',
+        kind: 'longtext',
+        default: '',
+        placeholder: 'By name\nBy size',
+        hint: 'One a line, for "When I press a button in a box". They can be pressed where "Show a picture" shows it in a box.',
+      },
+      { key: 'lit', label: 'Lit button', kind: 'number', default: 0, min: 0, max: 40, hint: 'Which one is picked now, from 1. 0 is none.' },
+      { key: 'buttons2', label: 'A second row of buttons', kind: 'longtext', default: '', placeholder: 'All\nOnly the best' },
+      { key: 'lit2', label: 'Lit button in the second row', kind: 'number', default: 0, min: 0, max: 40 },
+      { key: 'buttons3', label: 'A third row of buttons', kind: 'longtext', default: '', placeholder: 'Red\nBlue' },
+      { key: 'litAre', label: 'Lit buttons, by name', kind: 'text', default: '', placeholder: 'none', hint: 'In any row, as many as you like, with commas between.' },
+      { key: 'marked', label: 'Buttons with a ▼, by name', kind: 'text', default: '', placeholder: 'none', hint: 'To show which one a list is sorted by, say.' },
+      { key: 'title', label: 'Title', kind: 'text', default: '', placeholder: 'none', hint: 'In a bar across the top, like a window\'s.' },
+      {
+        key: 'corner',
+        label: 'Buttons in the top right corner',
+        kind: 'longtext',
+        default: '',
+        placeholder: 'refresh\nclose',
+        hint: 'One a line. close, refresh, back, next, up, down, add, menu and settings are drawn as signs.',
+      },
+      {
+        key: 'which',
+        label: 'To show on',
+        kind: 'choice',
+        options: [
+          { id: 'front', label: 'the window in front' },
+          { id: 'game', label: 'a game I pick' },
+        ],
+        default: 'front',
+      },
+      { key: 'game', label: 'Game', kind: 'game', default: '', anyGame: 'pick a game…', showWhen: { key: 'which', is: ['game'] } },
+      { key: 'wide', label: 'How wide, in letters', kind: 'number', default: 40, min: 10, max: 200, wire: false },
+      {
+        key: 'long',
+        label: 'A longer line',
+        kind: 'choice',
+        options: [
+          { id: 'cut', label: 'is cut off with …' },
+          { id: 'wrap', label: 'carries on underneath' },
+        ],
+        default: 'cut',
+      },
+      { key: 'color', label: 'Color', kind: 'color', default: '' },
+      { key: 'behind', label: 'Color behind it', kind: 'color', default: '' },
+    ],
+    outputs: THEN,
+  },
+  /*
+   * Lists (2026-12-16), kept by name as pictures and variables are. Reading the
+   * screen makes one; the rest work on any.
+   */
+  {
+    type: 'read-text',
+    kind: 'action',
+    label: 'Read text',
+    glyph: '🔤',
+    blurb: 'Reads what a window on the PC says into a list: each word, line or letter, with where it is and what color it is written in.',
+    fields: [
+      { key: 'into', label: 'Call the list', kind: 'text', default: 'found', placeholder: 'found' },
+      {
+        key: 'which',
+        label: 'From',
+        kind: 'choice',
+        options: [
+          { id: 'front', label: 'the window in front' },
+          { id: 'game', label: 'a game I pick' },
+          { id: 'picture', label: 'a picture already taken' },
+        ],
+        default: 'front',
+      },
+      { key: 'game', label: 'Game', kind: 'game', default: '', anyGame: 'pick a game…', showWhen: { key: 'which', is: ['game'] } },
+      { key: 'picture', label: 'Picture', kind: 'text', default: 'now', placeholder: 'now', showWhen: { key: 'which', is: ['picture'] } },
+      {
+        key: 'each',
+        label: 'One for each',
+        kind: 'choice',
+        options: [
+          { id: 'word', label: 'word' },
+          { id: 'line', label: 'line' },
+          { id: 'letter', label: 'letter on its own, like tiles' },
+        ],
+        default: 'word',
+      },
+      {
+        key: 'size',
+        label: 'The writing is',
+        kind: 'choice',
+        options: [
+          { id: '1', label: 'an ordinary size' },
+          { id: '2', label: 'small' },
+          { id: '0.5', label: 'very large' },
+        ],
+        default: '1',
+        showWhen: { key: 'each', is: ['word', 'line'] },
+      },
+      {
+        key: 'only',
+        label: 'They are',
+        kind: 'choice',
+        options: [
+          { id: 'letters', label: 'letters' },
+          { id: 'numbers', label: 'numbers' },
+          { id: 'both', label: 'letters and numbers' },
+        ],
+        default: 'letters',
+        showWhen: { key: 'each', is: ['letter'] },
+        hint: 'Letters come out as capitals. Saying which tells O from 0 and I from 1.',
+      },
+      {
+        key: 'on',
+        label: 'What is behind it',
+        kind: 'choice',
+        options: [
+          { id: 'any', label: 'anything' },
+          { id: 'color', label: 'only a color I pick' },
+        ],
+        default: 'any',
+        hint: 'Only the color of the tiles or the panel, say, so nothing else on the screen is taken for writing.',
+      },
+      { key: 'behind', label: 'That color', kind: 'color', default: '', none: 'Not picked yet', showWhen: { key: 'on', is: ['color'] }, hint: '🎨 can take it off the screen, with the dropper in it.' },
+      { key: 'also', label: 'Or any of these', kind: 'text', default: '', placeholder: '#e7b43d, #86c9ce', showWhen: { key: 'on', is: ['color'] }, hint: 'More colors, with commas between, for tiles that come in several.' },
+      { key: 'near', label: 'Give or take (%)', kind: 'number', default: 8, min: 0, max: 100, wire: false, showWhen: { key: 'on', is: ['color'] } },
+      {
+        key: 'area',
+        label: 'How much of it',
+        kind: 'choice',
+        options: [
+          { id: 'all', label: 'all of it' },
+          { id: 'part', label: 'part of it' },
+        ],
+        default: 'all',
+        hint: 'Only the part with the writing in it is quicker, and finds less that is not writing.',
+      },
+      { key: 'left', label: 'Leave out, left (%)', kind: 'number', default: 0, min: 0, max: 99, step: 0.1, wire: false, hidden: true },
+      { key: 'right', label: 'Leave out, right (%)', kind: 'number', default: 0, min: 0, max: 99, step: 0.1, wire: false, hidden: true },
+      { key: 'top', label: 'Leave out, top (%)', kind: 'number', default: 0, min: 0, max: 99, step: 0.1, wire: false, hidden: true },
+      { key: 'bottom', label: 'Leave out, bottom (%)', kind: 'number', default: 0, min: 0, max: 99, step: 0.1, wire: false, hidden: true },
+    ],
+    outputs: THEN,
+    gives: [{ key: 'how_many', label: 'how many it found' }],
+  },
+  {
+    type: 'list-make',
+    kind: 'action',
+    label: 'Make a list',
+    glyph: '📝',
+    blurb: 'A list from words you type, or from {words}: one for each line, word or letter. Or add to one there already.',
+    fields: [
+      { key: 'into', label: 'Call it', kind: 'text', default: 'mine', placeholder: 'mine' },
+      { key: 'words', label: 'What goes in it', kind: 'longtext', default: '', placeholder: 'red, green, blue' },
+      {
+        key: 'split',
+        label: 'One for each',
+        kind: 'choice',
+        options: [
+          { id: 'commas', label: 'comma or line' },
+          { id: 'lines', label: 'line' },
+          { id: 'spaces', label: 'word' },
+          { id: 'letters', label: 'letter' },
+        ],
+        default: 'commas',
+      },
+      {
+        key: 'how',
+        label: 'If there is one already',
+        kind: 'choice',
+        options: [
+          { id: 'fresh', label: 'start it over' },
+          { id: 'add', label: 'add to it' },
+        ],
+        default: 'fresh',
+      },
+    ],
+    outputs: THEN,
+    gives: [{ key: 'how_many', label: 'how many are in it' }],
+  },
+  {
+    type: 'find-words',
+    kind: 'action',
+    label: 'Find words',
+    glyph: '📖',
+    blurb: 'Every word some letters can make, out of a word list on your PC, best first. If the file says more about each word, like what it does in a game, that comes along as details.',
+    fields: [
+      { key: 'letters', label: 'From these letters', kind: 'text', default: '{list}', placeholder: 'SALOXEEILS', hint: 'A ? is a blank, which can be any letter. Left empty with a shape below, any word of that shape.' },
+      { key: 'path', label: 'Word list', kind: 'text', default: '', placeholder: 'C:\\Words\\words.txt', hint: 'A .txt with a word a line, or a .json a game keeps its words in.' },
+      { key: 'skip', label: 'Leave out the words in', kind: 'text', default: '', placeholder: 'another list, or nothing' },
+      { key: 'within', label: 'Only words also in', kind: 'text', default: '', placeholder: 'another list, or nothing', hint: 'Its words keep the details the first list has about them.' },
+      {
+        key: 'use',
+        label: 'Using',
+        kind: 'choice',
+        options: [
+          { id: 'some', label: 'any of them' },
+          { id: 'all', label: 'every one of them' },
+        ],
+        default: 'some',
+      },
+      { key: 'least', label: 'At least this long', kind: 'number', default: 3, min: 1, max: 60 },
+      { key: 'by', label: 'Best by', kind: 'text', default: '', placeholder: 'the longest', hint: 'A detail the file has ("damage"), or a sum of them: {damage} / {attack_interval}. {splash|0} is 0 for a word with no splash. With several, ; between them, a word goes by the first it has. Words with none come last. {item_by} is what it came to. Its spelling is there too: {vowels}, {consonants}, {letter_e}, {most_repeated}, {repeated_letters}, {same_ends}, {palindrome}, {first_letter}, {last_letter}.' },
+      { key: 'where', label: 'Only where', kind: 'text', default: '', placeholder: 'a detail, like kind' },
+      { key: 'has', label: 'says', kind: 'text', default: '', placeholder: 'anything', hint: 'Any one of these, with commas between.' },
+      { key: 'first', label: 'Only words starting with', kind: 'text', default: '', placeholder: 'anything', hint: 'Any one of these, with commas between.' },
+      { key: 'holds', label: 'and with these letters in them', kind: 'text', default: '', placeholder: 'any', hint: 'All of them, anywhere in the word. One written twice has to be there twice.' },
+      { key: 'shape', label: 'and shaped like', kind: 'text', default: '', placeholder: 'any shape: h?x*', hint: 'As a crossword asks: ? is any one letter, * any number of them, [aeiou] one of those. With commas between, any one of them. {item_fill} is the letters that went in the spaces.' },
+      { key: 'needs', label: 'Only with all of these', kind: 'longtext', default: '', placeholder: 'slow\n{range} > 4', hint: 'One a line: a detail it has to have, a comparison, what one says (kind = tower), says exactly (text == banana), or says nearly (meaning ~ a burnt thing). With ; between, any one of them will do.' },
+      {
+        key: 'order',
+        label: 'Starting with',
+        kind: 'choice',
+        options: [
+          { id: 'down', label: 'the most' },
+          { id: 'up', label: 'the least' },
+        ],
+        default: 'down',
+      },
+      { key: 'most', label: 'Only the best', kind: 'number', default: 20, min: 1, max: MOST_ITEMS },
+      { key: 'hide', label: 'Details not to mention', kind: 'text', default: '', placeholder: 'scrabble, targeting' },
+      { key: 'into', label: 'Call the list', kind: 'text', default: 'words', placeholder: 'words' },
+    ],
+    outputs: THEN,
+    gives: [
+      { key: 'found', label: 'how many words there are in all' },
+      { key: 'how_many', label: 'how many are in the list' },
+    ],
+  },
+  {
+    type: 'words-match',
+    kind: 'action',
+    label: 'Words that go together',
+    glyph: '🫶',
+    blurb: 'Which words of one list go with which of another, by what they mean: "savory" with "soup". It needs a file of word meanings on your PC, which some word games have in them.',
+    fields: [
+      { key: 'list', label: 'For each word in the list', kind: 'text', default: 'words', placeholder: 'words' },
+      { key: 'others', label: 'the best matches in the list', kind: 'text', default: '', placeholder: 'another list' },
+      { key: 'files', label: 'Word meanings', kind: 'text', default: '', placeholder: 'C:\\Words\\glove.txt', hint: 'A .txt or .vec with a word and its numbers a line, or one inside a Unity game: C:\\Game\\resources.assets#its_name. Several with ; between.' },
+      { key: 'pairs', label: 'Pairs that always count', kind: 'text', default: '', placeholder: 'a file, or nothing', hint: 'A word, a tab, and the ones that go with it, a line each. {known} is 1 for those.' },
+      { key: 'path', label: 'Word list', kind: 'text', default: '', placeholder: 'C:\\Words\\words.txt', hint: 'Optional: only its words are ranked, and what it says about each comes along as details.' },
+      { key: 'skip', label: 'Leave out the words in', kind: 'text', default: '', placeholder: 'another list, or nothing' },
+      { key: 'alike', label: 'Ranked among words with the same', kind: 'text', default: '', placeholder: 'any word', hint: 'A detail the word list has, like kind.' },
+      { key: 'by', label: 'How good a match is', kind: 'text', default: '', placeholder: 'how close in meaning', hint: 'A sum. {closeness} is up to 100; {rank} is 1 for the nearest word there is, {rank_2} the same in the second file. 0 or less is no match. {item_by} is what it came to.' },
+      { key: 'needs', label: 'Only matches with all of these', kind: 'longtext', default: '', placeholder: 'kind = modifier', hint: 'One a line: a detail it has to have, a comparison, or what one says. With ; between, any one of them will do.' },
+      { key: 'letters', label: 'Both spelled from these letters', kind: 'text', default: '', placeholder: 'any', hint: 'Left empty, any two words will do.' },
+      { key: 'each', label: 'How many for each word', kind: 'number', default: 3, min: 1, max: 50 },
+      { key: 'most', label: 'and in all', kind: 'number', default: 60, min: 1, max: MOST_ITEMS },
+      { key: 'hide', label: 'Details not to mention', kind: 'text', default: '', placeholder: 'scrabble, targeting' },
+      { key: 'into', label: 'Call the list', kind: 'text', default: 'matches', placeholder: 'matches', hint: 'Each is the match, with {item_with} the word it goes with and {item_with_note} what is known of that.' },
+    ],
+    outputs: [
+      { id: 'then', label: 'Then' },
+      { id: 'none', label: 'Nothing goes' },
+    ],
+    gives: [
+      { key: 'found', label: 'how many pairs there are in all' },
+      { key: 'alone', label: 'the words nothing goes with' },
+      { key: 'how_many', label: 'how many are in the list' },
+    ],
+  },
+  {
+    type: 'letters-keep',
+    kind: 'action',
+    label: 'Best letters to keep',
+    glyph: '🤲',
+    blurb: 'In a word game that lets you swap letters for new ones: which to keep. It deals thousands of hands each way and goes by the best word of each, or by how often every letter can be used, so it is the best on average and not a promise.',
+    fields: [
+      { key: 'letters', label: 'From these letters', kind: 'text', default: '{list}', placeholder: 'SALOXEEILS' },
+      {
+        key: 'aim',
+        label: 'To get',
+        kind: 'choice',
+        options: [
+          { id: 'word', label: 'the best word' },
+          { id: 'clear', label: 'words that use every letter' },
+        ],
+        default: 'word',
+      },
+      { key: 'path', label: 'Word list', kind: 'text', default: '', placeholder: 'C:\\Words\\words.txt', hint: 'A .txt with a word a line, or a .json a game keeps its words in.' },
+      { key: 'skip', label: 'Leave out the words in', kind: 'text', default: '', placeholder: 'another list, or nothing' },
+      { key: 'within', label: 'Only words also in', kind: 'text', default: '', placeholder: 'another list, or nothing', hint: 'Its words keep the details the first list has about them.' },
+      { key: 'least', label: 'At least this long', kind: 'number', default: 3, min: 1, max: 60 },
+      { key: 'by', label: 'Best by', kind: 'text', default: '', placeholder: 'the longest', hint: 'A detail the file has ("damage"), or a sum of them. With several, ; between them, it goes by the first that any word has.', showWhen: { key: 'aim', is: ['word'] } },
+      { key: 'where', label: 'Only where', kind: 'text', default: '', placeholder: 'a detail, like kind' },
+      { key: 'has', label: 'says', kind: 'text', default: '', placeholder: 'anything', hint: 'Any one of these, with commas between.' },
+      { key: 'first', label: 'Only words starting with', kind: 'text', default: '', placeholder: 'anything', hint: 'Any one of these, with commas between.' },
+      { key: 'holds', label: 'and with these letters in them', kind: 'text', default: '', placeholder: 'any', hint: 'All of them, anywhere in the word. One written twice has to be there twice.' },
+      { key: 'shape', label: 'and shaped like', kind: 'text', default: '', placeholder: 'any shape: h?x*', hint: 'As a crossword asks: ? is any one letter, * any number of them, [aeiou] one of those. With commas between, any one of them. {item_fill} is the letters that went in the spaces.' },
+      { key: 'needs', label: 'Only with all of these', kind: 'longtext', default: '', placeholder: 'slow\n{range} > 4', hint: 'One a line: a detail it has to have, a comparison, what one says (kind = tower), says exactly (text == banana), or says nearly (meaning ~ a burnt thing). With ; between, any one of them will do.' },
+      { key: 'odds', label: 'How often each letter comes', kind: 'text', default: '', placeholder: "as in Scrabble's bag", hint: 'Like A 9, B 2, C 2. One left out never comes.' },
+      {
+        key: 'deal',
+        label: 'New letters come',
+        kind: 'choice',
+        options: [
+          { id: 'odds', label: 'just that often' },
+          { id: 'even', label: 'with the vowels evened out' },
+        ],
+        default: 'odds',
+      },
+      { key: 'vowels', label: 'Vowels aimed for (%)', kind: 'number', default: 40, min: 1, max: 99, showWhen: { key: 'deal', is: ['even'] } },
+      { key: 'evens', label: 'How hard it evens out (%)', kind: 'number', default: 35, min: 0, max: 1000, showWhen: { key: 'deal', is: ['even'] }, hint: 'A hand this far from what is aimed for has its next letter changed by this much of that.' },
+      { key: 'fewest', label: 'Chance of a vowel, at least (%)', kind: 'number', default: 30, min: 0, max: 100, showWhen: { key: 'deal', is: ['even'] } },
+      { key: 'highest', label: 'and at most (%)', kind: 'number', default: 70, min: 0, max: 100, showWhen: { key: 'deal', is: ['even'] } },
+      { key: 'most', label: 'How many ways to list', kind: 'number', default: 5, min: 1, max: 20 },
+      { key: 'into', label: 'Call the list', kind: 'text', default: 'keepers', placeholder: 'keepers', hint: 'Each is the letters to keep, with {item_swap}, {item_average}, {item_chance} and {item_hopes}.' },
+    ],
+    outputs: [
+      { id: 'then', label: 'Then' },
+      { id: 'none', label: 'No word fits' },
+    ],
+    gives: [
+      { key: 'keep', label: 'the letters to keep' },
+      { key: 'swap', label: 'the letters to swap' },
+      { key: 'average', label: 'how good the best word is after, on average' },
+      { key: 'chance', label: 'how often that beats the best there is now, or uses every letter, in percent' },
+      { key: 'hopes', label: 'words it often comes to' },
+      { key: 'best_word', label: 'the best word there is now' },
+      { key: 'best_now', label: 'how good that is' },
+      { key: 'how_many', label: 'how many are in the list' },
+    ],
+  },
+  {
+    type: 'letters-use',
+    kind: 'action',
+    label: 'Use up the letters',
+    glyph: '🧺',
+    blurb: 'In a word game: which words to spell so that between them they use every letter you have, or as many as any words can. Up to 24 letters.',
+    fields: [
+      { key: 'letters', label: 'These letters', kind: 'text', default: '{list}', placeholder: 'SALOXEEILS' },
+      { key: 'path', label: 'Word list', kind: 'text', default: '', placeholder: 'C:\\Words\\words.txt', hint: 'A .txt with a word a line, or a .json a game keeps its words in.' },
+      { key: 'skip', label: 'Leave out the words in', kind: 'text', default: '', placeholder: 'another list, or nothing' },
+      { key: 'within', label: 'Only words also in', kind: 'text', default: '', placeholder: 'another list, or nothing', hint: 'Its words keep the details the first list has about them.' },
+      { key: 'least', label: 'At least this long', kind: 'number', default: 3, min: 1, max: 60 },
+      { key: 'by', label: 'Best by', kind: 'text', default: '', placeholder: 'the longest', hint: 'A detail the file has ("damage"), or a sum of them. The words of a way are added up, and one without it counts as 0.' },
+      { key: 'where', label: 'Only where', kind: 'text', default: '', placeholder: 'a detail, like kind' },
+      { key: 'has', label: 'says', kind: 'text', default: '', placeholder: 'anything', hint: 'Any one of these, with commas between.' },
+      { key: 'needs', label: 'Only with all of these', kind: 'longtext', default: '', placeholder: 'slow\n{range} > 4', hint: 'One a line: a detail it has to have, a comparison, what one says (kind = tower), says exactly (text == banana), or says nearly (meaning ~ a burnt thing). With ; between, any one of them will do.' },
+      { key: 'hide', label: 'Leave out of the notes', kind: 'text', default: '', placeholder: 'details, with commas' },
+      { key: 'most', label: 'How many ways to list', kind: 'number', default: 5, min: 1, max: 20 },
+      { key: 'into', label: 'Call the list of words', kind: 'text', default: 'to spell', placeholder: 'to spell', hint: 'The words of the best way, each with its details, as Find words gives them.' },
+      { key: 'others', label: 'Call the list of ways', kind: 'text', default: 'ways', placeholder: 'ways', hint: 'Every way, the best first, each with {item_by}, {item_words} and {item_left}.' },
+    ],
+    outputs: [
+      { id: 'then', label: 'Uses them all' },
+      { id: 'some', label: 'Some left over' },
+      { id: 'none', label: 'No word fits' },
+    ],
+    gives: [
+      { key: 'words', label: 'the words of the best way' },
+      { key: 'total', label: 'how good they are, added up' },
+      { key: 'left', label: 'the letters left over' },
+      { key: 'left_over', label: 'how many are left over' },
+      { key: 'how_many', label: 'how many words it takes' },
+    ],
+  },
+  {
+    type: 'list-keep',
+    kind: 'action',
+    label: 'Filter a list',
+    glyph: '🧹',
+    blurb: 'Keeps the ones that fit, by what they say, how long they are, where they are on the screen, how big, or their color.',
+    fields: [
+      { key: 'list', label: 'List', kind: 'text', default: 'found', placeholder: 'found' },
+      {
+        key: 'not',
+        label: '',
+        kind: 'choice',
+        options: [
+          { id: 'keep', label: 'Keep the ones where' },
+          { id: 'drop', label: 'Take out the ones where' },
+        ],
+        default: 'keep',
+      },
+      {
+        key: 'part',
+        label: '',
+        kind: 'choice',
+        options: [
+          { id: 'text', label: 'the text' },
+          { id: 'color', label: 'the color' },
+          { id: 'behind', label: 'the color behind it' },
+          { id: 'length', label: 'how many letters' },
+          { id: 'x', label: 'how far across (%)' },
+          { id: 'y', label: 'how far down (%)' },
+          { id: 'height', label: 'how tall (%)' },
+          { id: 'width', label: 'how wide (%)' },
+          { id: 'info', label: 'a detail (a number)' },
+          { id: 'says', label: 'a detail (words)' },
+        ],
+        default: 'text',
+      },
+      { key: 'by', label: 'Which detail', kind: 'text', default: '', placeholder: 'damage', showWhen: { key: 'part', is: ['info', 'says'] }, hint: 'By its name, or a sum of them: {damage} / {attack_interval}.' },
+      { key: 'textTest', label: '', kind: 'choice', options: TEXT_TESTS, default: 'has', showWhen: { key: 'part', is: WORD_PARTS } },
+      { key: 'value', label: '', kind: 'text', default: '', placeholder: 'gold', showWhen: { key: 'part', is: WORD_PARTS, and: { key: 'textTest', is: WITH_WORDS } }, hint: 'Capitals make no difference.' },
+      { key: 'colorIs', label: 'is', kind: 'choice', options: COLOR_NAMES.map((id) => ({ id, label: id })), default: 'red', showWhen: { key: 'part', is: ['color', 'behind'] } },
+      { key: 'numberTest', label: '', kind: 'choice', options: NUMBER_TESTS, default: 'least', showWhen: { key: 'part', is: NUMBER_PARTS } },
+      { key: 'from', label: 'This', kind: 'number', default: 3, min: 0, max: 100_000, step: 0.01, showWhen: { key: 'part', is: NUMBER_PARTS } },
+      { key: 'to', label: 'And', kind: 'number', default: 100, min: 0, max: 100_000, step: 0.01, showWhen: { key: 'part', is: NUMBER_PARTS, and: { key: 'numberTest', is: ['between'] } } },
+      { key: 'into', label: 'Keep it as', kind: 'text', default: '', placeholder: 'the same list' },
+    ],
+    outputs: THEN,
+    gives: [{ key: 'how_many', label: 'how many are left' }],
+  },
+  {
+    type: 'list-flip',
+    kind: 'action',
+    label: 'Put in or take out',
+    glyph: '☑️',
+    blurb: 'Puts something in a list, or takes it out if it is there already, like ticking a box and unticking it.',
+    fields: [
+      { key: 'list', label: 'List', kind: 'text', default: 'picked', placeholder: 'picked' },
+      { key: 'value', label: 'What', kind: 'text', default: '{button}', placeholder: '{button}', hint: 'Capitals make no difference.' },
+    ],
+    outputs: THEN,
+    gives: [{ key: 'how_many', label: 'how many are in it now' }],
+  },
+  {
+    type: 'look-up',
+    kind: 'action',
+    label: 'Look it up',
+    glyph: '📇',
+    blurb: 'Swaps words for what a table you type says about them, like a name for a price. Several at once, and what is not in the table is left out.',
+    fields: [
+      { key: 'words', label: 'Look up', kind: 'text', default: '', placeholder: '{button}', hint: 'Several with commas between.' },
+      { key: 'table', label: 'In this table', kind: 'longtext', default: '', placeholder: 'red: stop\ngreen: go', hint: 'One a line: the word, a colon, and what it stands for. In the word, * is any words and # any number; $1 in what it stands for is what the first of them was (use # *s: {letter_$2}). The first line that fits is taken.' },
+      {
+        key: 'missing',
+        label: 'What is not in it',
+        kind: 'choice',
+        options: [
+          { id: 'drop', label: 'is left out' },
+          { id: 'keep', label: 'stays as it is' },
+        ],
+        default: 'drop',
+      },
+      {
+        key: 'between',
+        label: 'Between them',
+        kind: 'choice',
+        options: [
+          { id: 'comma', label: 'a comma' },
+          { id: 'space', label: 'a space' },
+          { id: 'line', label: 'a new line' },
+          { id: 'nothing', label: 'nothing' },
+        ],
+        default: 'comma',
+      },
+      { key: 'saveAs', label: 'Keep it in a variable', kind: 'text', default: '', placeholder: 'only if you want to' },
+    ],
+    outputs: THEN,
+    gives: [
+      { key: 'looked_up', label: 'what the table says' },
+      { key: 'how_many', label: 'how many were in it' },
+    ],
+  },
+  {
+    type: 'list-sort',
+    kind: 'action',
+    label: 'Sort a list',
+    glyph: '🔀',
+    blurb: 'Puts it in order: the way you would read it, A to Z, longest first, by place or size, or shuffled. Can drop repeats and keep only the first few.',
+    fields: [
+      { key: 'list', label: 'List', kind: 'text', default: 'found', placeholder: 'found' },
+      {
+        key: 'order',
+        label: 'In order',
+        kind: 'choice',
+        options: [
+          { id: 'read', label: 'the way you would read it' },
+          { id: 'up', label: 'smallest or A first' },
+          { id: 'down', label: 'largest or Z first' },
+          { id: 'shuffle', label: 'shuffled' },
+          { id: 'same', label: 'leave it as it is' },
+        ],
+        default: 'read',
+      },
+      {
+        key: 'part',
+        label: 'By',
+        kind: 'choice',
+        options: [
+          { id: 'text', label: 'the text' },
+          { id: 'length', label: 'how many letters' },
+          { id: 'x', label: 'how far across' },
+          { id: 'y', label: 'how far down' },
+          { id: 'height', label: 'how tall' },
+          { id: 'width', label: 'how wide' },
+          { id: 'color', label: 'the color' },
+          { id: 'info', label: 'a detail' },
+        ],
+        default: 'text',
+        showWhen: { key: 'order', is: ['up', 'down'] },
+      },
+      { key: 'by', label: 'Which detail', kind: 'text', default: '', placeholder: 'damage', showWhen: { key: 'part', is: ['info'], and: { key: 'order', is: ['up', 'down'] } }, hint: 'By its name, or a sum of them: {damage} / {attack_interval}.' },
+      {
+        key: 'repeats',
+        label: 'Repeats',
+        kind: 'choice',
+        options: [
+          { id: 'keep', label: 'keep them' },
+          { id: 'drop', label: 'only one of each' },
+        ],
+        default: 'keep',
+      },
+      { key: 'most', label: 'Only the first', kind: 'number', default: 0, min: 0, max: MOST_ITEMS, hint: '0 keeps them all.' },
+      { key: 'into', label: 'Keep it as', kind: 'text', default: '', placeholder: 'the same list' },
+    ],
+    outputs: THEN,
+    gives: [{ key: 'how_many', label: 'how many are in it' }],
+  },
+  {
+    type: 'list-get',
+    kind: 'action',
+    label: 'Get one from a list',
+    glyph: '☝️',
+    blurb: 'One of them, as {item}, with {item_x}, {item_y} and {item_color} for where it is and its color. Leaves by "None" when there is not one.',
+    fields: [
+      { key: 'list', label: 'List', kind: 'text', default: 'found', placeholder: 'found' },
+      {
+        key: 'which',
+        label: 'Which',
+        kind: 'choice',
+        options: [
+          { id: 'first', label: 'the first' },
+          { id: 'last', label: 'the last' },
+          { id: 'number', label: 'one by its number' },
+          { id: 'random', label: 'any, at random' },
+        ],
+        default: 'first',
+      },
+      { key: 'number', label: 'Number', kind: 'number', default: 1, min: 1, max: MOST_ITEMS, showWhen: { key: 'which', is: ['number'] } },
+    ],
+    outputs: [
+      { id: 'then', label: 'Got it' },
+      { id: 'none', label: 'None' },
+    ],
+    gives: ITEM_WORDS,
+  },
+  {
+    type: 'list-words',
+    kind: 'action',
+    label: 'List to words',
+    glyph: '🧵',
+    blurb: 'Writes a whole list out as {list}, to show in a popup, put in a note or keep in a variable.',
+    fields: [
+      { key: 'list', label: 'List', kind: 'text', default: 'found', placeholder: 'found' },
+      {
+        key: 'between',
+        label: 'Between them',
+        kind: 'choice',
+        options: [
+          { id: 'comma', label: 'a comma' },
+          { id: 'space', label: 'a space' },
+          { id: 'line', label: 'a new line' },
+          { id: 'nothing', label: 'nothing' },
+        ],
+        default: 'comma',
+      },
+      { key: 'each', label: 'Write each as', kind: 'text', default: '{item}', placeholder: '{count}. {item}', hint: '{count} is which one it is, and {item_note} what stands out about it.' },
+      { key: 'saveAs', label: 'Keep it in a variable', kind: 'text', default: '', placeholder: 'only if you want to' },
+    ],
+    outputs: THEN,
+    gives: [
+      { key: 'list', label: 'the whole list, written out' },
+      { key: 'how_many', label: 'how many are in it' },
+    ],
+  },
+  {
     type: 'new-note',
     kind: 'action',
     label: 'Make a new note',
@@ -1311,7 +2144,8 @@ export function outputsOf(node: { type: string; fields: Fields }): Output[] {
 /** Whether a field is showing: one that means something in only one mode is hidden in the others. */
 export function fieldShown(field: FieldSpec, fields: Fields): boolean {
   if (!field.showWhen) return true;
-  const { key, is, or } = field.showWhen;
+  const { key, is, or, and } = field.showWhen;
+  if (and && !and.is.includes(String(fields[and.key]))) return false;
   return is.includes(String(fields[key])) || (!!or && or.is.includes(String(fields[or.key])));
 }
 
@@ -1368,7 +2202,7 @@ export function fieldValue(spec: FieldSpec, raw: unknown): string | number {
   if (spec.kind === 'time') return /^([01]\d|2[0-3]):[0-5]\d$/.test(raw) ? raw : spec.default;
   // `#rrggbb`, or empty for the app's own accent.
   if (spec.kind === 'color') return /^#[0-9a-f]{6}$/i.test(raw.trim()) ? raw.trim().toLowerCase() : '';
-  return raw.slice(0, spec.kind === 'longtext' ? 2000 : spec.kind === 'math' ? 500 : 300);
+  return raw.slice(0, spec.kind === 'longtext' ? 4000 : spec.kind === 'math' ? 500 : 300);
 }
 
 /** "09:30" as minutes since midnight. */
@@ -1394,5 +2228,5 @@ export function dayMatches(days: string, weekday: number): boolean {
 
 /** `{game}` and friends, filled in; a word nothing gave is left as written. */
 export function fill(text: string, vars: Record<string, string>): string {
-  return text.replace(/\{(\w+)\}/g, (whole, key: string) => vars[key] ?? whole);
+  return text.replace(/\{(\w+)\}/g, (whole, key: string) => (Object.hasOwn(vars, key) ? vars[key]! : whole));
 }

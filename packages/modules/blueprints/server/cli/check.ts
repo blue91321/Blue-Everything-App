@@ -8,10 +8,16 @@
  * picture says: what a saved graph may hold, which way a run goes, that a loop
  * stops, and when a time box is next due.
  */
+import { barsIn, colorsIn, colorsOf, findShapes, isOnColor, LAYOUTS, oneOfEach, sameAllAlong, scaled, vote, writeOut, type Heard, type Said } from '../../web/letters.js';
+import { clearer, covering } from '../../web/letter-cover.js';
+import { bestToKeep, dealer, keeping, oddsOf, readyTo, seeded, type Deal } from '../../web/letter-odds.js';
+import { closeness, groupsOf, insideFile, localMeaningsPath, ranksFor, readPairs, readVectors, spellsBoth } from '../../web/word-vectors.js';
+import { flat, localWordPath, noteOf, readWords, wordsFrom, shapedLike, spelledWith } from '../../web/word-file.js';
+import { cleanItems, colorName, detailOf, detailsIn, flipped, having, lookedUp, textPasses, eachOnce, infoName, setItem, inOrder, inShort, joined, keepSome, listFrom, oneOf, readingOrder, wordsOf, type ListItem } from '../../web/lists.js';
 import { HOTKEY_KEYS } from '@everything/shared';
 import { VK } from '../../../../agent/src/keys.js';
-import { NODES, dayMatches, fieldPort, fieldValue, fill, gate, inputsOf, isBetween, letterPort, phrasesOf, specOf } from '../../web/catalogue.js';
-import { evaluate, formatNumber, lettersOf, parseMath } from '../../web/maths.js';
+import { NODES, dayMatches, fieldPort, fieldShown, fieldValue, fill, gate, inputsOf, isBetween, letterPort, phrasesOf, specOf } from '../../web/catalogue.js';
+import { evaluate, evaluator, formatNumber, lettersOf, parseMath } from '../../web/maths.js';
 import { cleanGraph, everyLabel, everyMs, nextAll, pickRandom, randomRange, RunStopped, unreachable, walk, LIMITS, type Effects, type Graph } from '../../web/engine.js';
 import { chainsBack, loopWarnings } from '../../web/loops.js';
 import { searchBoxes } from '../../web/search.js';
@@ -23,6 +29,7 @@ import { normalText, parseVoiceEdit, planSpeech, speechLength, textToSounds, voi
 import { TONE_NAMES } from '@everything/shared/sound';
 import { backspace, fromText, left, right, selectAll, selectedText, selection, toText, type as typeIn, vertical, type Doc } from '../../web/math-doc.js';
 import { describePreview, previewField, previewNumber, previewSum } from '../../web/preview.js';
+import { addDifferent, areaOf, boxBetween, buttonsIn, chipAt, countDifferent, draggedBox, framed, gripAt, heldStill, isBlank, laidOver, layButtons, mixed, placeOf, shrink, standIn, startWatching, stretched, takeOutSame, takenBy, trimOfBox, watchNormal, wrapped, type Seen } from '../../web/pictures.js';
 import { KEY_NAMES, normalKeys, parseKeys, parseTimeline, playable, runTimeline, soonerIfSkipped, timelineLength } from '../../web/keys.js';
 import { TEMPLATES, gameName, graphFor, nameFor, staysFor, type OldCommand } from '../rules.js';
 import { everyNote, intervalMinutes, lastDue, nextDue } from '../../web/schedule.js';
@@ -81,7 +88,7 @@ check('a number past its limit is clamped', messy.nodes[2]!.fields.stays === 144
 check('no wire twice, and none into an event', messy.wires.filter((w) => w.from === 'b').length === 1);
 check('the same wire twice is kept once', cleanGraph({ nodes: [{ id: 'a', type: 'on-button', fields: {} }, { id: 'b', type: 'wait', fields: {} }], wires: [{ id: 'x', from: 'a', pin: 'then', to: 'b' }, { id: 'y', from: 'a', pin: 'then', to: 'b' }] }).wires.length === 1);
 check('a wire into an event, to nowhere, from no such pin or to itself is dropped', messy.wires.map((w) => w.id).join() === 'w1,w2');
-check('too many boxes are cut at the limit', cleanGraph({ nodes: Array.from({ length: 300 }, (_, i) => ({ id: `n${i}`, type: 'wait', fields: {} })), wires: [] }).nodes.length === LIMITS.nodes);
+check('too many boxes are cut at the limit', cleanGraph({ nodes: Array.from({ length: LIMITS.nodes + 100 }, (_, i) => ({ id: `n${i}`, type: 'wait', fields: {} })), wires: [] }).nodes.length === LIMITS.nodes);
 check('nonsense is an empty graph', cleanGraph('nope').nodes.length === 0 && cleanGraph(null).wires.length === 0);
 // A notification no longer waits for a good break: a saved "when" is dropped as it is read, so it shows at once.
 check('a notification saved with a When loses it', !('when' in cleanGraph({ nodes: [{ id: 'n', type: 'nudge', fields: { title: 'x', when: 'good' } }], wires: [] }).nodes[0]!.fields));
@@ -136,7 +143,13 @@ const loop = cleanGraph({
   ],
 });
 const loopSteps = await walk(loop, 'go', effects(true, []));
-check('a loop with no wait stops at the limit and says why', loopSteps.length <= LIMITS.steps + 2 && loopSteps.at(-1)!.result === 'failed' && /loop/.test(loopSteps.at(-1)!.said));
+check('a loop with no wait stops at the limit and says why', loopSteps.length <= LIMITS.kept + 3 && loopSteps.some((s) => s.result === 'failed' && /loop/.test(s.said) && s.said.includes(String(LIMITS.steps))));
+const straight = cleanGraph({
+  nodes: [{ id: 'go', type: 'on-button', fields: {} }, ...Array.from({ length: 120 }, (_, i) => ({ id: `s${i}`, type: 'nudge', fields: { title: `step ${i}` } }))],
+  wires: Array.from({ length: 120 }, (_, i) => ({ from: i ? `s${i - 1}` : 'go', pin: 'then', to: `s${i}` })),
+});
+const straightSteps = await walk(straight, 'go', effects(true, []));
+check('a long path straight through is not taken for a loop', straightSteps.every((s) => s.result !== 'failed') && straightSteps.length >= 120, JSON.stringify(straightSteps.find((s) => s.result === 'failed')));
 
 const broken = cleanGraph({
   nodes: [
@@ -848,6 +861,18 @@ const repeatLoop = cleanGraph({
   wires: [{ id: '1', from: 'go', pin: 'then', to: 'r' }, { id: '2', from: 'r', pin: 'each', to: 'w' }, { id: '3', from: 'w', pin: 'then', to: 'r' }],
 });
 check('a Repeat wired back into itself is a danger, waits or not', loopWarnings(repeatLoop).some((w) => w.level === 'danger'));
+// Going round again after the last go, through a wait and a check that can leave, is a plain loop: nothing nests.
+const againAfter = cleanGraph({
+  nodes: [box('go', 'on-button'), box('r', 'repeat'), box('n', 'nudge', 0, { title: 'n' }), box('w', 'wait', 100), box('h', 'if-held', 200)],
+  wires: [
+    { id: '1', from: 'go', pin: 'then', to: 'r' },
+    { id: '2', from: 'r', pin: 'each', to: 'n' },
+    { id: '3', from: 'r', pin: 'done', to: 'w' },
+    { id: '4', from: 'w', pin: 'then', to: 'h' },
+    { id: '5', from: 'h', pin: 'yes', to: 'r' },
+  ],
+});
+check('a Repeat gone round again by its way on after the last is not taken for one inside itself', loopWarnings(againAfter).length === 0, JSON.stringify(loopWarnings(againAfter)));
 const blocked = cleanGraph({
   nodes: [box('go', 'on-button'), box('a', 'nudge', 0, { title: 'a' }), box('w', 'wait', 100), box('later', 'nudge', 300, { title: 'never' })],
   wires: [
@@ -996,6 +1021,12 @@ console.log('\nSharing as a picture');
   const big = { name: 'Big', graph: { nodes: Array.from({ length: 200 }, (_, i) => ({ id: `n${i}`, type: 'nudge', x: i * 10, y: 0, fields: { title: 'same words again' } })), wires: [] } };
   const bigCode = await toCode(big);
   check('  ...deflated, so a big blueprint is a short code', bigCode.length < JSON.stringify(big).length / 4, `${bigCode.length} of ${JSON.stringify(big).length}`);
+  {
+    // Small to send and enormous to open: 200MB of spaces, in about 200KB.
+    const { deflateRawSync } = await import('node:zlib');
+    const bomb = await fromCode(code.replace(/([A-Za-z0-9_-]{40,})/, deflateRawSync(Buffer.alloc(200 * 1024 * 1024, 32)).toString('base64url'))).then(() => 'opened', (error: Error) => error.message);
+    check('  a code that opens into far more than it is stops being opened', bomb.includes('too big'), bomb);
+  }
   const codeRefused = async (text: string) => fromCode(text).then(() => '', (error: Error) => error.message);
   check('text with no code in it says so', /not a shared blueprint/.test(await codeRefused('hello there')));
   check('a code cut short says it is damaged', /damaged/.test(await codeRefused(code.slice(0, code.length - 20))), await codeRefused(code.slice(0, code.length - 20)));
@@ -1162,6 +1193,469 @@ check('stays 12 seconds by default', staysFor({}) === 12 && staysFor({ stays: 12
 check('minutes are minutes', staysFor({ stays: 3, staysUnit: 'minutes' }) === 180);
 check('until I close it is 0 to the popup', staysFor({ stays: 5, staysUnit: 'close' }) === 0);
 check('held between a second and a day', staysFor({ stays: 0.2 }) === 1 && staysFor({ stays: 9999, staysUnit: 'minutes' }) === 86400);
+
+console.log('\nPictures of windows');
+{
+  const grey = 0xff404040;
+  const red = 0xffff0000;
+  const blue = 0xff0000ff;
+  const plain = () => new Uint32Array(6).fill(grey);
+  const with_ = (at: Record<number, number>) => {
+    const p = plain();
+    for (const [i, c] of Object.entries(at)) p[Number(i)] = c;
+    return p;
+  };
+  const kept = new Uint32Array(6);
+  check('two the same differ by nothing', addDifferent(kept, plain(), plain()) === 0 && kept.every((p) => p === 0));
+  check('what differs is kept', addDifferent(kept, with_({ 1: red }), plain()) === 1 && kept[1] === red);
+  addDifferent(kept, with_({ 4: blue }), plain());
+  check('  ...and stays when a later one differs somewhere else', kept[1] === red && kept[4] === blue);
+  check('a shimmer of a few levels is not a difference', countDifferent(with_({ 2: 0xff4a4a4a }), plain()) === 0 && countDifferent(with_({ 2: red }), plain()) === 1);
+  const alpha = new Uint32Array(1);
+  addDifferent(alpha, new Uint32Array([0x00ff8800]), new Uint32Array([0]));
+  check('the alpha a window hands over is made solid, so it is never see-through by accident', alpha[0] === 0xffff8800);
+  const over = laidOver(kept, plain());
+  check('what differs can be laid over what it differed from', over[0] === grey && over[1] === red && over[4] === blue);
+  takeOutSame(kept, with_({ 1: red }));
+  check('taken out again when it is no different after all', kept[1] === 0 && kept[4] === blue);
+  const small = shrink(new Uint32Array([0xff000000, 0xff0000ff, 0xff000000, 0xff0000ff]), 2, 2, 1);
+  check('shrunk, a pixel is the average of those it stands for', small.width === 1 && small.height === 1 && small.pixels[0] === 0xff000080, small.pixels[0]!.toString(16));
+  const holes = shrink(new Uint32Array([0, 0xff0000ff, 0, 0xff0000ff]), 2, 2, 1);
+  check('  ...see-through ones included', holes.pixels[0] === 0x80000080, holes.pixels[0]!.toString(16));
+  check('  ...and nothing is made larger', shrink(plain(), 3, 2, 300).width === 3);
+  const a = areaOf(1000, 500, { left: 10, right: 20, top: 0, bottom: 50 });
+  check('part of a window leaves out each side', a.x === 100 && a.y === 0 && a.width === 700 && a.height === 250, JSON.stringify(a));
+  const none = areaOf(100, 100, { left: 90, right: 90, top: 90, bottom: 90 });
+  check('  ...and leaving out too much still leaves a pixel inside it', none.width === 1 && none.height === 1 && none.x < 100 && none.y < 100, JSON.stringify(none));
+  check('a window that hands back black is seen as refusing, and a plain one is not', isBlank(new Uint32Array(9).fill(0xff000000)) && !isBlank(plain()));
+
+  // The box to move and resize: 400x200 at 100,50, so twice as wide as it is high.
+  const box = { x: 100, y: 50, width: 400, height: 200 };
+  const drag = (grip: Parameters<typeof draggedBox>[1], dx: number, dy: number) => { const b = draggedBox(box, grip, dx, dy, 2, 120, 1000); return [b.x, b.y, b.width, b.height].join(); };
+  check('buttons are one a line, no more than there is room for', buttonsIn(' a \r\n\n b').join() === 'a,b' && buttonsIn('x\n'.repeat(60)).length === 40);
+  const laid = layButtons([4, 5, 4, 30], 10, 2, 1);
+  check('  ...side by side, a new row where one does not fit, none wider than the box', JSON.stringify(laid) === JSON.stringify({ at: [{ x: 0, y: 0, width: 4 }, { x: 5, y: 0, width: 5 }, { x: 0, y: 3, width: 4 }, { x: 0, y: 6, width: 10 }], tall: 8 }) && layButtons([], 10, 2, 1).tall === 0, JSON.stringify(laid));
+  const chip = (text: string, left: number) => ({ text, row: 'first' as const, number: 1, lit: false, mark: false, left, top: 0.1, width: 0.2, height: 0.1 });
+  const two = [chip('a', 0.1), chip('b', 0.4)];
+  check('  ...and the one under the pointer, whatever size the box is', chipAt(two, 45, 15, 100, 100)?.text === 'b' && chipAt(two, 450, 30, 1000, 200)?.text === 'b' && !chipAt(two, 35, 15, 100, 100) && !chipAt(two, 15, 50, 100, 100));
+  const wrap = (text: string, room: number) => wrapped(text, room, (t) => t.length).join('/');
+  check('a long line carries on between words, or inside one too long for a line', wrap('one two three', 20) === 'one two three' && wrap('one two three', 8) === 'one two/three' && wrap('a abcdefghij b', 4) === 'a/abcd/efgh/ij b' && wrap('', 5) === '', wrap('a abcdefghij b', 4));
+  check('two colors mixed', mixed(0x000000, 0xff8000, 0.5) === 0x804000 && mixed(0x123456, 0xffffff, 0) === 0x123456);
+  check('"overlay button" finds the box that hears one', searchBoxes('overlay button')[0]?.spec.type === 'on-picture-button');
+  check('a press in the middle of a box moves it, and near a side or a corner takes that', gripAt(200, 100, 400, 200, 14) === 'move' && gripAt(395, 195, 400, 200, 14) === 'se' && gripAt(3, 100, 400, 200, 14) === 'w' && gripAt(200, 2, 400, 200, 14) === 'n');
+  check('  ...and one too small for that can still be moved', gripAt(10, 10, 20, 20, 14) === 'move');
+  check('moved, it keeps its size', drag('move', -300, 40) === '-200,90,400,200', drag('move', -300, 40));
+  check('resized by a corner it keeps its shape, and the far corner stays put', drag('se', 100, 10) === '100,50,500,250' && drag('nw', 100, 10) === '200,100,300,150', `${drag('se', 100, 10)} ${drag('nw', 100, 10)}`);
+  check('  ...and by a side', drag('s', 0, 50) === '100,50,500,250' && drag('w', -100, 0) === '0,50,500,250', `${drag('s', 0, 50)} ${drag('w', -100, 0)}`);
+  check('  ...but not to nothing, and the far corner stays put then too', drag('nw', 900, 900) === '380,190,120,60', drag('nw', 900, 900));
+  check('a box can be wider than the part of the window it shows', stretched(new Uint32Array([1, 2]), 2, 1, 4, 2).join() === '1,1,2,2,1,1,2,2');
+  const edged = framed(new Uint32Array(60 * 40), 60, 40);
+  check('its edge is drawn, and no hole is left for a click to fall through', edged[0] !== edged[20 * 60 + 30] && edged.every((p) => p >>> 24 === 255));
+  check('a place that is not one is no place, and one miles away is brought nearer', placeOf({ x: 1, y: 'a', width: 1 }) === null && placeOf(null) === null && placeOf({ x: 1e9, y: 0, width: 5 })?.x === 20 && placeOf({ x: 0, y: 0, width: 5 })?.width === 1);
+  const takes: Array<{ type: string; fields: Record<string, string> }> = [
+    { type: 'picture-take', fields: { name: 'start', game: 'a.exe' } },
+    { type: 'picture-take', fields: { name: 'Now ', game: 'b.exe' } },
+    { type: 'picture-keep', fields: { a: 'now', b: 'start', into: 'cards' } },
+    { type: 'picture-keep', fields: { a: 'round', b: 'start', into: 'round' } },
+  ];
+  check('a picture of what differs is traced to the one it was taken from', takenBy(takes, 'Cards')?.fields.game === 'b.exe' && takenBy(takes, 'start')?.fields.game === 'a.exe');
+  check('  ...and one nothing makes, or that comes from itself, to none', takenBy(takes, 'other') === null && takenBy(takes, 'round') === null);
+  check('with no picture yet, a panel stands in the box', (() => { const p = standIn(60, 40); return p[0] === 0xff1d2433 && p[20 * 60 + 30] === 0xff6ea8ff; })());
+  check('small in a corner, as it was at first, is read as the box', cleanGraph({ nodes: [{ id: 'a', type: 'picture-show', x: 0, y: 0, fields: { name: 'x', show: 'tl', size: 40 } }], wires: [] }).nodes[0]?.fields.show === 'box');
+
+  // "How it normally looks", on the screen it was got wrong on: 6 cards, 320x160, a timer bar along the top.
+  const W = 320;
+  const H = 160;
+  const EMPTY = 0xff101c09;
+  const BACK = 0xff4d763a;
+  const faces = [0xffff0000, 0xff0000ff, 0xffffff00, 0xffff00ff, 0xff00ffff, 0xffffffff];
+  const at = (card: number) => ({ x: 16 + (card % 3) * 96, y: 16 + Math.floor(card / 3) * 64 });
+  const table = (up: number[] | null, bar = 320) => {
+    const p = new Uint32Array(W * H).fill(EMPTY);
+    for (let x = 0; x < bar; x++) for (let y = 0; y < 6; y++) p[y * W + x] = 0xffffffff;
+    if (up) for (let c = 0; c < 6; c++) for (let y = 0; y < 48; y++) for (let x = 0; x < 48; x++) p[(at(c).y + y) * W + at(c).x + x] = up.includes(c) ? faces[c]! : BACK;
+    return p;
+  };
+  const middle = (c: number) => (at(c).y + 24) * W + at(c).x + 24;
+  check('a window is still when nothing the size of a block moves, a timer bar aside', heldStill(table([], 320), table([], 100), W, H) && !heldStill(table([]), table([1]), W, H));
+  // The whole window is larger than the board, so one card is about 1% of it.
+  const WINDOW = 230_000;
+  const game = (start: Uint32Array) => {
+    const base = start;
+    const gathered = new Uint32Array(W * H);
+    const watching = startWatching(base);
+    const said: Seen[] = [];
+    const show = (p: Uint32Array) => {
+      for (let i = 0; i < 3; i++) {
+        const seen = watchNormal(base, W, H, watching, p.slice(), WINDOW);
+        if (seen === 'soon' || seen === 'returned') takeOutSame(gathered, base);
+        if (seen !== 'nothing') said.push(seen);
+      }
+    };
+    const press = (p: Uint32Array) => { addDifferent(gathered, p, base); watching.fresh = false; };
+    const has = (...cards: number[]) => cards.every((c) => gathered[middle(c)] === faces[c]);
+    return { base, gathered, said, show, press, has };
+  };
+  const early = game(table(null));
+  early.show(table([]));
+  check('taken before the screen was put up: taken again', early.said.join() === 'soon' && early.base[middle(0)] === BACK, early.said.join());
+  for (const pair of [[0, 1], [2, 3]]) { early.show(table(pair, 200)); early.press(table(pair, 200)); early.show(table([], 320)); }
+  check('  ...and what both presses kept is there after the second', early.has(0, 1, 2, 3) && early.gathered[middle(4)] === 0, early.said.join());
+  const missed = game(table(null));
+  missed.press(table([], 320));
+  check('that missed, what is ordinary is kept at first', missed.gathered[middle(4)] === BACK);
+  missed.show(table([], 320));
+  missed.show(table([0, 1], 200));
+  missed.press(table([0, 1], 200));
+  missed.show(table([], 320));
+  check('  ...until something goes back to what is not the picture: then it is taken again', missed.said.join() === 'returned' && missed.gathered[middle(4)] === 0 && missed.has(0), missed.said.join());
+  missed.press(table([2, 3], 100));
+  check('  ...and the next press loses nothing', missed.has(0, 1, 2, 3) && missed.gathered[middle(4)] === 0);
+  const again = game(table(null));
+  again.press(table([], 320));
+  again.show(table([], 320));
+  again.show(table([0, 1], 200));
+  again.press(table([0, 1], 200));
+  again.show(table([2], 320)); // both back, and another already changing
+  again.show(table([2, 0], 200)); // one changing a second time
+  again.press(table([2, 0], 200));
+  again.show(table([], 320));
+  again.press(table([4], 320));
+  check('  ...something else changing in that moment, and one changing twice, are both kept', again.has(0, 1, 2, 4) && again.gathered[middle(3)] === 0, again.said.join());
+  const good = game(table([]));
+  good.show(table([0], 250));
+  good.show(table([0, 1], 200));
+  good.press(table([0, 1], 200));
+  good.show(table([], 320));
+  check('a right one is proved right by the first thing to go back to it', good.said.join() === 'right' && good.base[middle(0)] === BACK && good.has(0), good.said.join());
+  const bar = game(table([], 320));
+  bar.show(table([], 100));
+  bar.show(table([], 320));
+  check('a timer bar running down and filling again proves nothing', bar.said.length === 0, bar.said.join());
+  check('"screenshot" finds the box', searchBoxes('screenshot')[0]?.spec.type === 'picture-take');
+  check('"what changed" finds keeping the difference', searchBoxes('what changed').slice(0, 2).some((f) => f.spec.type === 'picture-keep'));
+  check('"overlay" finds showing one', searchBoxes('overlay').slice(0, 2).some((f) => f.spec.type === 'picture-show'));
+}
+
+console.log('\nLists');
+{
+  const texts = (items: ListItem[]) => items.map((i) => i.text).join();
+  const rack: ListItem[] = [
+    { text: 'T', x: 30, y: 80.4, height: 4, color: '#222222' },
+    { text: 'Gold', x: 60, y: 10, height: 2, width: 8, color: '#ffd54a' },
+    { text: 'C', x: 10, y: 80, height: 4, color: '#222222' },
+    { text: 'A', x: 20, y: 79.5, height: 4, color: '#d02020' },
+    { text: '1,250', x: 70, y: 10.2, height: 2, color: '#ffd54a' },
+  ];
+  check('read the way a page is, though letters in a row are never quite level', texts(readingOrder(rack)) === 'Gold,1,250,C,A,T', texts(readingOrder(rack)));
+  check('  ...and what has no place keeps its order, at the end', texts(readingOrder([{ text: 'b' }, rack[0]!, { text: 'a' }])) === 'T,b,a');
+  check('kept by where it is on the screen', texts(keepSome(rack, { part: 'y', test: 'least', from: 50 })) === 'T,C,A');
+  check('  ...between two, either way round', texts(keepSome(rack, { part: 'x', test: 'between', from: 35, to: 15 })) === 'T,A');
+  check('  ...or taken out', texts(keepSome(rack, { part: 'y', test: 'least', from: 50, not: true })) === 'Gold,1,250');
+  check('kept by its color, in a word', texts(keepSome(rack, { part: 'color', test: '', value: 'yellow' })) === 'Gold,1,250' && texts(keepSome(rack, { part: 'color', test: '', value: 'red' })) === 'A');
+  check('kept by its text, capitals or not', texts(keepSome(rack, { part: 'text', test: 'starts', value: 'go' })) === 'Gold' && texts(keepSome(rack, { part: 'text', test: 'number' })) === '1,250');
+  check('  ...or by the color behind it', texts(keepSome([{ text: 'a', behind: '#d02020' }, { text: 'b', color: '#d02020' }], { part: 'behind', test: '', value: 'red' })) === 'a');
+  check('a typed word has no place, so it is in no part of the screen', keepSome([{ text: 'a' }], { part: 'x', test: 'most', from: 100 }).length === 0);
+  check('nothing is changed in the list it is given', texts(rack) === 'T,Gold,C,A,1,250');
+  const words = listFrom('cat, Elephant, dog, cat,, ox', 'commas');
+  check('made from words, with nothing left empty', texts(words) === 'cat,Elephant,dog,cat,ox');
+  check('  ...or from letters', texts(listFrom('QI x', 'letters')) === 'Q,I,x');
+  check('longest first', texts(inOrder(words, 'down', 'length')).startsWith('Elephant,'));
+  check('in order, numbers go by size', texts(inOrder(listFrom('10 9 100', 'spaces'), 'up')) === '9,10,100');
+  check('only one of each', texts(eachOnce(listFrom('Cat cat dog', 'spaces'))) === 'Cat,dog');
+  check('shuffled, they are all still there', texts(inOrder(inOrder(words, 'shuffle'), 'up')) === texts(inOrder(words, 'up')));
+  check('one by its number, and none past the end', oneOf(words, 'number', 2)?.text === 'Elephant' && oneOf(words, 'number', 9) === undefined && oneOf([], 'random') === undefined);
+  check('written out', joined(words.slice(0, 2), 'comma') === 'cat, Elephant' && joined(listFrom('CAT', 'letters'), 'nothing') === 'CAT');
+  check('one of them as words', wordsOf(rack[3]!).item_color_name === 'red' && wordsOf(rack[3]!).item_x === '20' && wordsOf({ text: 'a' }).item_x === '');
+  check('colors are called what they look like', [['#ffffff', 'white'], ['#f1e3c0', 'white'], ['#101010', 'black'], ['#808080', 'grey'], ['#3060ff', 'blue'], ['#ff8c1a', 'orange'], ['#6b3d12', 'brown'], ['#30c040', 'green'], ['#ff60c0', 'pink'], ['#9040e0', 'purple']].every(([c, name]) => colorName(c) === name), ['#f1e3c0', '#6b3d12'].map(colorName).join());
+  const sent = cleanItems([{ text: ' a ', x: 1.23456, color: 'red', extra: 1 }, { text: '' }, null, { text: 5 }, { text: 'b', y: Infinity }]);
+  check('what is sent is kept to what a list is', JSON.stringify(sent) === '[{"text":"a","x":1.23},{"text":"b"}]', JSON.stringify(sent));
+  check('a long one is said short', inShort(listFrom('a b c d e f g h i j', 'spaces')) === '10: a, b, c, d, e, f, g, h…');
+
+  // Details: what else is known of a thing.
+  const readSum = (sum: string) => {
+    const work = evaluator(sum);
+    return (of: Record<string, string | number>) => work({ letter: () => undefined, word: (name) => of[name] });
+  };
+  const units: ListItem[] = [
+    { text: 'axils', info: { damage: 26, attack_interval: 1, kind: 'TOWER' } },
+    { text: 'solas', info: { damage: 15, attack_interval: 0.5, kind: 'TOWER' } },
+    { text: 'oxalis', info: { harvest_amount: 6, kind: 'HARVESTER' } },
+  ];
+  const byDetail = (by: string, order: 'up' | 'down' = 'down') => texts(inOrder(units, order, 'info', undefined, detailOf(by, readSum)));
+  check('in order by a detail, what does not have it last', byDetail('damage') === 'axils,solas,oxalis' && byDetail('Damage', 'up') === 'solas,axils,oxalis');
+  check('  ...or by a sum of them', byDetail('{damage} / {attack_interval}') === 'solas,axils,oxalis' && byDetail('{length}') === 'oxalis,axils,solas', byDetail('{length}'));
+  check('kept by a detail, as a number or as words', texts(keepSome(units, { part: 'info', test: 'least', from: 20, detail: detailOf('damage', readSum) })) === 'axils' && texts(keepSome(units, { part: 'says', test: 'is', value: 'tower', detail: detailOf('kind', readSum) })) === 'axils,solas');
+  const itemVars: Record<string, string> = { game: 'x' };
+  setItem(itemVars, units[0]!);
+  setItem(itemVars, units[2]!);
+  check('one thing out of a list leaves none of the last one behind', itemVars.item_harvest_amount === '6' && itemVars.item_damage === undefined && itemVars.game === 'x');
+  check('details are named one way', infoName('attackInterval') === 'attack_interval' && infoName('Attack interval') === 'attack_interval');
+  const keptInfo = cleanItems([{ text: 'a', info: { 'attackInterval': 2, bad: { x: 1 }, none: NaN, kind: ' T ' }, note: ' n ' }]);
+  check('  ...and kept to what one is', JSON.stringify(keptInfo) === '[{"text":"a","info":{"attack_interval":2,"kind":"T"},"note":"n"}]', JSON.stringify(keptInfo));
+  check('each written the way asked', joined(units, 'line', (i, at) => `${at + 1}. ${i.text}`) === '1. axils\n2. solas\n3. oxalis');
+
+  const tower: ListItem = { text: 'oles', info: { kind: 'TOWER', range: 7.6, slow: 40, harvest_resources: 'ore, wood' } };
+  const gives: ListItem = { text: 'lose', info: { kind: 'MODIFIER_ACTION', slow_grant: 42, range_add: 2 } };
+  const have = (needs: string) => texts([tower, gives].filter(having(needs, readSum)));
+  check('words that have every detail asked for, any one of those with ; between', have('slow; slow_grant') === 'oles,lose' && have('slow') === 'oles' && have('slow; slow_grant\n{range} > 8; range_add') === 'lose' && have('{range} > 8') === '' && have('') === 'oles,lose');
+  check('  ...or where one says something', have('harvest_resources = wood') === 'oles' && have('kind = modifier action') === 'lose' && have('harvest resources = ore\nharvest_resources = crystal') === '');
+  const coal = 'A black or brownish rock, formed from plant remains; burned as a fuel.';
+  const says = (typed: string) => having(`d ~ ${typed}`, readSum)({ text: 'coal', info: { d: coal } });
+  check('  ...or nearly says a sentence: part of it, a letter misread, a ; in it', says(coal) && says('burned fuel') && says('browni') && says('A black or brcwnish rock formed from plant remains') && !says('a charred substance') && !says('black smoke rising') && !says('of a'));
+  check('put in, then taken out again', texts(flipped(flipped(listFrom('slow', 'lines'), 'Crit'), 'SLOW')) === 'Crit');
+  const table = 'slow: slow; slow_grant\ncrit : {crit} > 2\nharvest/s: 1:2';
+  check('looked up in a table, what is not there left out or kept', lookedUp(['Crit', 'none', 'harvest/s'], table).join('|') === '{crit} > 2|1:2' && lookedUp(['none', 'slow'], table, true).join('|') === 'none|slow; slow_grant');
+  const quests = 'an 8+ letter word: {length} >= 8\n# three*letter*: {length} = 3\nuse # *s: {letter_$2} > 0\nmake \'*\': text == $1\n*vowel*heavy*: x\n*: other';
+  check('looked up by a pattern: * any words, # a number, $1 what the first was, capitals and all', lookedUp(['AN 8+ LETTER WORD', '2 THREE-LETTER WORDS', 'USE 3 Es', 'MAKE ‘BANANA’', 'A  VOWEL-HEAVY WORD', 'AN 8+ LETTER META WORD'], quests).join('|') === '{length} >= 8|{length} = 3|{letter_E} > 0|text == BANANA|x|other', lookedUp(['AN 8+ LETTER WORD', '2 THREE-LETTER WORDS', 'USE 3 Es', 'MAKE ‘BANANA’', 'A  VOWEL-HEAVY WORD', 'AN 8+ LETTER META WORD'], quests).join('|'));
+  check('  ...and a key with no * or # is only itself', lookedUp(['3 three-letter wordsx', 'a.b', 'aXb'], '#three-letter words: n\na.b: dot').join('|') === 'dot');
+  check('  ...a number is as much as fits, with a point in it or not', lookedUp(['12.5 left', '12.5', '12'], '#.5: half $1\n# *: $1 and $2\n#: just $1').join('|') === '12.5 and left|half 12|just 12', lookedUp(['12.5 left', '12.5', '12'], '#.5: half $1\n# *: $1 and $2\n#: just $1').join('|'));
+  {
+    // On the server, which answers nobody else meanwhile: as one expression this was minutes.
+    const from = performance.now();
+    const none = lookedUp(['a'.repeat(500)], `${'a*'.repeat(100)}b: x\n${'#*'.repeat(50)}: y`);
+    check('  ...and a hundred * in one key take no time to say no', none.length === 0 && performance.now() - from < 1000, `${Math.round(performance.now() - from)}ms`);
+  }
+  check('a word every object has is not one of a run\'s words', fill('{constructor} {toString} {item}', { item: 'x' }) === '{constructor} {toString} x');
+  const spelt = (by: string) => ['Bookkeeper', 'level', 'rhythm', 'Aa', 'queue'].map((word) => detailOf(by, readSum)({ text: word })).join();
+  check('a word\'s spelling is a detail of any list', spelt('vowels') === '5,2,0,2,4' && spelt('consonants') === '5,3,5,0,1' && spelt('{letter_e} + {letter_y}') === '3,2,1,0,2' && spelt('most_repeated') === '3,2,2,2,2', [spelt('vowels'), spelt('consonants'), spelt('{letter_e} + {letter_y}'), spelt('most_repeated')].join(' / '));
+  check('  ...letters there twice, the same at both ends, read the same backwards', spelt('repeated_letters') === '3,2,1,1,2' && spelt('same_ends') === '0,1,0,1,0' && spelt('{palindrome}') === '0,1,0,1,0' && spelt('{letter_q} * 2') === '0,0,0,0,2', [spelt('repeated_letters'), spelt('same_ends'), spelt('{palindrome}')].join(' / '));
+  check('  ...and a detail the file has by that name comes first', detailOf('vowels', readSum)({ text: 'aa', info: { vowels: 9 } }) === 9);
+  check('says exactly, and not only has it in it', have('text == oles') === 'oles' && have('{text} == OLE') === '' && have('text = ole') === 'oles' && have('kind == tower') === 'oles', [have('text == oles'), have('{text} == OLE'), have('text = ole'), have('kind == tower')].join(' / '));
+  {
+    const drawn = boxBetween({ x: 2560, y: 1300 }, { x: 384, y: 1008 }, 2560, 1440);
+    const trim = trimOfBox(drawn, 2560, 1440);
+    const back = areaOf(2560, 1440, trim);
+    check('a box drawn over a window is what it leaves out, and back again', trim.left === 15 && trim.right === 0 && trim.top === 70 && Math.abs(trim.bottom - 9.7) < 0.01 && Math.abs(back.x - drawn.x) <= 2 && Math.abs(back.width - drawn.width) <= 4, JSON.stringify({ drawn, trim, back }));
+    const folded = cleanGraph({ nodes: [{ id: 'a', type: 'wait', x: 0, y: 0, fields: {}, folded: true }, { id: 'b', type: 'wait', x: 0, y: 0, fields: {}, folded: 'yes' } as never], wires: [] });
+    check('a folded box stays folded, and nothing else is taken for folded', folded.nodes[0]!.folded === true && folded.nodes[1]!.folded === undefined);
+    const framed = cleanGraph({
+      nodes: [],
+      wires: [],
+      frames: [
+        { id: 'f1', label: '  quests\n and  more ', x: 10.4, y: -5, w: 20, h: 99999, color: '#FFD166' },
+        { id: 'f1', label: 'same id', x: 0, y: 0, w: 300, h: 300 },
+        { id: 'bad id!', label: 'x', x: 0, y: 0, w: 300, h: 300 },
+        { id: 'f2', label: 'no color', x: 0, y: 0, w: 300, h: 300, color: 'red' },
+      ],
+    } as never);
+    const f1 = framed.frames?.[0];
+    check(
+      'a frame is kept, its name tidied and its size kept sensible; a second of one id, a bad id and a bad color are not',
+      framed.frames?.length === 2 && f1?.label === 'quests and more' && f1.x === 10 && f1.w === 160 && f1.h === 20_000 && f1.color === '#ffd166' && framed.frames[1]!.color === undefined
+    );
+    check('a graph with no frames has none written', !('frames' in cleanGraph({ nodes: [], wires: [], frames: [] } as never)));
+    const part = cleanGraph({ nodes: [{ id: 'r', type: 'read-text', x: 0, y: 0, fields: { area: 'part', left: 15.25, top: 70 } }], wires: [] }).nodes[0]!.fields;
+    check('what is left out is kept to a tenth', part.left === 15.3 && part.top === 70, JSON.stringify(part));
+  }
+  check('one of several, whole and not a part', textPasses('Slow', 'among', 'crit, slow') && !textPasses('slow', 'among', 'slow aura, crit') && !textPasses('slow', 'among', ''));
+
+  const bySum = (by: string) => [tower, gives].map((item) => detailOf(by, readSum)(item)).join('|');
+  check('which details a sum goes by', [...detailsIn('{health} * (1 + { armor |0} / 6.67); Attack interval; {health}')].join() === 'health,armor,attack_interval' && detailsIn('').size === 0);
+  check('a detail that is not there can be a number instead', bySum('{slow|0} + 1') === '41|1' && bySum('{range} * (1 + {splash | 1})') === '15.2|' && bySum('{slow}+1') === '41|' && bySum('3{crit|-2}') === '-6|-6', bySum('{slow|0} + 1'));
+
+  // Word files.
+  const plain = readWords('# mine\r\ncat\r\nact\ta deed\nCAT\ntaco\n\nzoo');
+  const made = (letters: string, more: Partial<Parameters<typeof wordsFrom>[1]> = {}) => wordsFrom(plain, { letters, all: false, least: 1, ...more }).map((i) => plain.words[i]).join();
+  check('a word a line, once each, with what is after a tab about it', plain.words.join() === 'cat,act,taco,zoo' && plain.about(1).about === 'a deed');
+  check('words from letters, each used as often as it is there', made('TCA') === 'cat,act' && made('zo') === '' && made('zoo') === 'zoo' && made('o c a t') === 'cat,act,taco');
+  check('  ...every letter, a length, some left out', made('taco', { all: true }) === 'taco' && made('taco', { least: 4 }) === 'taco' && made('tca', { not: new Set(['cat']) }) === 'act');
+  const spelled = (first: string, holds: string) => ['lose', 'sole', 'loose', 'else', 'oleo'].filter(spelledWith(first, holds)).join();
+  check('words that begin with a letter, and have some others in them', spelled('L', '') === 'lose,loose' && spelled('', 'oo') === 'loose,oleo' && spelled('o', 'O e') === 'oleo' && spelled('S', 'SE') === 'sole' && spelled('', '').split(',').length === 5, spelled('', 'oo'));
+  check('  ...and a ? is any letter', made('z??') === 'zoo' && made('c?') === '' && made('ca?') === 'cat,act');
+  const shaped = (shape: string, first = '') => ['lose', 'sole', 'loose', 'else', 'oleo', 'hex', 'hag'].filter(spelledWith(first, '', shape)).join();
+  check('words of a shape, as a crossword asks', shaped('?o?e') === 'lose,sole' && shaped('*e') === 'lose,sole,loose,else' && shaped('h?x, ?l*') === 'else,oleo,hex' && shaped('[sl]o*') === 'lose,sole,loose' && shaped('') === 'lose,sole,loose,else,oleo,hex,hag', shaped('h?x, ?l*'));
+  check('  ...saying what went in the spaces', shapedLike('h??')!('hex') === 'ex' && shapedLike('?h?')!('chi') === 'ci' && shapedLike('*h*')!('ahead') === 'aead' && shapedLike('h?x')!('hag') === undefined && shapedLike(' , ') === undefined);
+  check('  ...and words begin with any of several, with commas', shaped('', 's, e') === 'sole,else' && shaped('', 'l') === 'lose,loose');
+  const thing = { word: 'lexises', kind: 'TOWER', attackInterval: 1, specials: [{ name: 'slow_aura', value: 13.7 }], deltas: [{ stat: 'range', op: 'add', value: 7 }], harvestResources: ['ore', 'wood'], none: [] };
+  check('  ...and one thing said twice is added up', JSON.stringify(flat({ range: 1, deltas: [{ stat: 'range', op: 'add', value: 2.4 }, { stat: 'range', op: 'add', value: 1.55 }], specials: [{ name: 'range', value: 3 }] }, 'word')) === '{"range":3,"range_add":3.95}');
+  check('a thing with lists in it is laid flat', JSON.stringify(flat(thing, 'word')) === '{"kind":"TOWER","attack_interval":1,"slow_aura":13.7,"range_add":7,"harvest_resources":"ore, wood"}', JSON.stringify(flat(thing, 'word')));
+  const json = readWords(JSON.stringify({ version: 1, defaults: [{ word: '__' }], units: [...Array(30)].map((_, i) => ({ word: `w${String.fromCharCode(97 + (i % 26))}${i}`, range: i < 25 ? 4 : i, kind: 'MODIFIER_ACTION' })) }));
+  check('JSON is read wherever the words are in it', json.words.length === 30 && json.words[0] === 'wa0' && json.about(29).range === 29);
+  check('a note says only what is out of the ordinary', noteOf(json.about(0), json.usual) === '' && noteOf(json.about(29), json.usual) === 'range 29' && noteOf({ kind: 'MODIFIER_ACTION', slow_aura: 13.72 }, new Map(), new Set(['x'])) === 'modifier action, slow aura 13.7', noteOf(json.about(29), json.usual));
+  check('  ...and a change to something else as a change', noteOf({ range_add: 7, damage_mult: 1.25, crit_grant: 206.04, armor_add: -2 }, new Map()) === '+7 range, ×1.25 damage, gives crit 206, -2 armor', noteOf({ range_add: 7, damage_mult: 1.25, crit_grant: 206.04, armor_add: -2 }, new Map()));
+  check('a file with no words in it says so', ['{}', '', '[1,2]', '{oops'].every((bad) => { try { readWords(bad); return false; } catch { return true; } }));
+  check('only a word file on a drive of this PC', localWordPath('"C:\\Words\\a.TXT"') === 'C:\\Words\\a.TXT' && ['\\\\pc\\a.txt', 'a.txt', 'C:/a.exe', '//pc/a.json'].every((p) => localWordPath(p) === null));
+  check('"anagram" and "dictionary" find the box', searchBoxes('anagram')[0]?.spec.type === 'find-words' && searchBoxes('dictionary')[0]?.spec.type === 'find-words');
+  check('a picture of words is placed by the box that writes it', takenBy([{ type: 'picture-write', fields: { name: 'Words', which: 'game', game: 'a.exe' } }], 'words')?.fields.game === 'a.exe');
+
+  // Which letters to keep.
+  const plainDeal: Deal = { odds: '', vowels: 0, evens: 0, fewest: 0, most: 100 };
+  check('how often letters come, read as typed', oddsOf('a 9,B:2 c=1.5')?.slice(0, 4).join() === '9,2,1.5,0' && oddsOf('')?.[4] === 12 && oddsOf('nothing here') === null);
+  const share = (deal: Deal, have: number, vowels: number) => {
+    const draw = dealer(deal, seeded(1));
+    let some = 0;
+    for (let i = 0; i < 20_000; i++) if ([0, 4, 8, 14, 20].includes(draw(have, vowels))) some += 1;
+    return some / 20_000;
+  };
+  const evened: Deal = { ...plainDeal, vowels: 40, evens: 35, fewest: 30, most: 70 };
+  const shares = [share(plainDeal, 5, 5), share(evened, 0, 0), share(evened, 4, 0), share(evened, 4, 4)];
+  check('vowels come by the odds, or evened out within the ends', [42 / 98, 0.4, 0.54, 0.3].every((want, i) => Math.abs(shares[i]! - want) < 0.015), shares.map((n) => n.toFixed(3)).join());
+  const scored = ['cat 3', 'act 3', 'taco 9', 'zoo 20', 'tattoo 30', 'mamma 40', 'qi 1', "it's 99"].map((w) => ({ word: w.split(' ')[0]!, score: Number(w.split(' ')[1]) }));
+  const { order, find } = readyTo(scored);
+  const bestOf = (letters: string) => {
+    const counts = new Uint8Array(26);
+    for (const c of letters) counts[c.charCodeAt(0) - 97]! += 1;
+    return order[find(counts)]?.word;
+  };
+  check('the best word of a hand, letters doubled and more', bestOf('octazo') === 'zoo' && bestOf('octazt') === 'taco' && bestOf('ttatoo') === 'tattoo' && bestOf('mmam') === undefined && bestOf('mmamma') === 'mamma');
+  check('  ...and of a hand of many different letters', bestOf('abcdefghijklmnopqrstuvwxyzo') === 'zoo' && bestOf('bcdefghjklmnprsvwxyz') === undefined);
+  // Only b, c and t can come, evenly: holding "ca" makes "cat" one time in three, which can be worked out by hand.
+  const small = bestToKeep('cab', [{ word: 'cat', score: 10 }, { word: 'cab', score: 2 }], { ...plainDeal, odds: 'b 1, c 1, t 1' });
+  const ca = small.ways[0]!;
+  check('the letters worth keeping, and what they come to', small.now?.word === 'cab' && ca.keep === 'ca' && ca.swap === 'b' && Math.abs(ca.average - 4) < 0.25 && Math.abs(ca.chance - 100 / 3) < 2.5 && ca.hopes[0] === 'cat', JSON.stringify(small));
+  check('  ...the same each time it is asked', JSON.stringify(bestToKeep('cab', [{ word: 'cat', score: 10 }, { word: 'cab', score: 2 }], { ...plainDeal, odds: 'b 1, c 1, t 1' })) === JSON.stringify(small));
+  const sure = bestToKeep('cat', [{ word: 'cat', score: 10 }, { word: 'cab', score: 2 }], plainDeal);
+  check('  ...which is all of them when nothing better can come', sure.ways[0]?.swap === '' && sure.ways[0].average === 10 && sure.ways[0].chance === 0, JSON.stringify(sure.ways[0]));
+  check('  ...and of a large hand, too many to try every way', bestToKeep('catbbbbbbbbbbb', [{ word: 'cater', score: 50 }, { word: 'cat', score: 3 }], plainDeal).ways[0]?.keep.slice(0, 3) === 'cat');
+  // Using them up: worked out by hand, a word that leaves nothing beats a better one that does.
+  const used = (letters: string, words: string, most = 5) => {
+    const work = covering(letters, words.split(', ').map((w) => ({ word: w.split(' ')[0]!, score: Number(w.split(' ')[1]) })), most);
+    let step = work.next();
+    while (!step.done) step = work.next();
+    return step.value;
+  };
+  const clear = used('CATDOG', 'cat 3, act 4, dog 5, god 2, coat 90, tad 1');
+  check('words that use up every letter, before better ones that do not', clear.left === 0 && clear.ways.length === 1 && [...clear.ways[0]!.words].sort().join() === 'act,dog' && clear.ways[0]!.score === 9, JSON.stringify(clear));
+  const short = used('catz', 'cat 3, at 1');
+  check('  ...or as many as can be', short.left === 1 && short.ways[0]?.words.join() === 'cat' && used('zz', 'cat 3').left === 2 && used('zz', 'cat 3').ways.length === 0, JSON.stringify(short));
+  const twice = used('aabbab', 'ab 1, aabb 5, ba 2');
+  check('  ...a word twice, the best way first, and no way said twice', JSON.stringify(twice.ways.map((w) => [w.score, w.words.length])) === '[[7,2],[6,3]]', JSON.stringify(twice));
+  check('  ...and past 24 letters it says so', (() => { try { used('a'.repeat(25), 'a 1'); return false; } catch (error) { return /24/.test((error as Error).message); } })());
+  const handOf = (letters: string) => {
+    const counts = new Uint8Array(26);
+    for (const c of letters) counts[c.charCodeAt(0) - 97]! += 1;
+    return counts;
+  };
+  const few = ['cat 3', 'dog 5', 'act 4', 'goat 9', 'cd 1'].map((w) => ({ word: w.split(' ')[0]!, score: Number(w.split(' ')[1]) }));
+  const uses = clearer(few);
+  check('whether a hand can be used up at all', uses(handOf('catdog')) && uses(handOf('goatcatcd')) && uses(handOf('catcatact')) && !uses(handOf('catdo')) && !uses(handOf('cgoat')) && uses(handOf('')));
+  // Only b, c and t can come, evenly. "cab" to "cat" needs its b swapped for a t: one time in three.
+  const toClear = (letters: string) => {
+    const work = keeping(letters, few, { ...plainDeal, odds: 'b 1, c 1, t 1' }, 3, uses);
+    let step = work.next();
+    while (!step.done) step = work.next();
+    return step.value.ways;
+  };
+  const [toCat] = toClear('cab');
+  check('  ...and what to keep to use them all up', toCat?.keep === 'ca' && toCat.swap === 'b' && Math.abs(toCat.chance - 100 / 3) < 2.5, JSON.stringify(toCat));
+  check('  ...which is all of them when they can be, and nothing when no swap would do', toClear('tac')[0]?.swap === '' && toClear('tac')[0]?.chance === 100 && toClear('bb').length === 0, JSON.stringify([toClear('tac'), toClear('bb')]));
+  check('in capitals or not', textPasses('SNOWCAPS', 'capitals', '') && ['Round', 'they', '2,233', ''].every((text) => !textPasses(text, 'capitals', '')));
+  // Words that go together: by what they mean, out of a file of either kind.
+  const typedMeanings = readVectors(Buffer.from('4 2\nsoup 1 0\nsavory 2 0.2\nhot 1 1\nrock 0 3\nsoup 9 9\n'));
+  check('word meanings are read from text, the line of counts and a word said twice left out', typedMeanings.words.join() === 'soup,savory,hot,rock' && typedMeanings.dims === 2 && typedMeanings.common === undefined);
+  const packed = (words: [string, number, number[]][], marked: boolean) => {
+    const head = Buffer.alloc(12);
+    head.write(marked ? 'SSV2' : 'SSV1');
+    head.writeUInt32LE(words.length, 4);
+    head.writeUInt32LE(2, 8);
+    return Buffer.concat([head, ...words.map(([word, flag, row]) => Buffer.concat([Buffer.from([Buffer.byteLength(word)]), Buffer.from(word), Buffer.from(marked ? [flag] : []), Buffer.from(Int8Array.from(row).buffer)]))]);
+  };
+  const meant: [string, number, number[]][] = [['Soup', 0, [127, 0]], ['savory', 1, [120, 10]], ['odd', 0, [127, 1]], ['hot', 1, [80, 80]], ['rock', 1, [-5, 127]]];
+  const game = readVectors(packed(meant, true));
+  check('  ...and packed, with which words are common', game.words.join() === 'soup,savory,odd,hot,rock' && game.common?.join('') === '01011' && readVectors(packed(meant, false)).words.length === 5 && closeness(game, 'soup', 'rock')! < 0);
+  check('  ...and one cut short says so', [packed(meant, true).subarray(0, 40), Buffer.concat([Buffer.from('SSV2'), Buffer.alloc(8, 255), Buffer.alloc(20)]), Buffer.from('no numbers here')].every((bad) => { try { readVectors(bad); return false; } catch { return true; } }));
+  const ofSort = groupsOf(game, (word) => (word === 'rock' ? 'thing' : word === 'soup' ? undefined : 'like'));
+  const near = ranksFor(game, 'soup', ofSort.get('like')!)!;
+  check('a word is ranked among the common ones of its own sort, nearest first', ofSort.get('like')!.length === 2 && near.get(game.at.get('savory')!) === 1 && near.get(game.at.get('hot')!) === 2 && near.get(game.at.get('odd')!) === undefined && ranksFor(game, 'nowhere', ofSort.get('like')!) === undefined);
+  const goes = readPairs('soup\tsavory hot\nRock: hard, cold\nnothing');
+  check('pairs written down, by tab or colon', goes.get('soup')?.has('hot') === true && goes.get('rock')?.has('cold') === true && goes.size === 2);
+  check('two words out of the same letters, each letter once', spellsBoth('soupHOT')('soup', 'hot') === true && !spellsBoth('souph?')('soup', 'hot') && spellsBoth('souph??')('soup', 'hot') && !spellsBoth('soupt')('soup', 'pot'));
+  check('meanings only from a drive of this PC, a game file by what is in it', localMeaningsPath('C:\\a.assets#vectors') === 'C:\\a.assets#vectors' && ['C:\\a.assets', '\\\\pc\\a.txt', 'a.vec', 'C:\\a.exe#x', 'C:\\a.assets#../x'].every((path) => localMeaningsPath(path) === null) && insideFile('C:\\a.assets#vectors').name === 'vectors' && insideFile('C:\\a.txt').name === undefined);
+  check('"semantic" and "similar" find the box', searchBoxes('semantic')[0]?.spec.type === 'words-match' && searchBoxes('similar')[0]?.spec.type === 'words-match');
+  check('the first and last letter of a word can be asked for', having('first_letter == a; first_letter == e', readSum)(cleanItems([{ text: 'Eat' }])[0]!) && !having('last_letter == a', readSum)(cleanItems([{ text: 'Eat' }])[0]!));
+  check('"full clear" finds the box', searchBoxes('full clear')[0]?.spec.type === 'letters-use');
+  check('"reroll" finds the box', searchBoxes('reroll')[0]?.spec.type === 'letters-keep');
+
+  // For each: inside a run.
+  const kept = new Map<string, ListItem[]>([['rack', listFrom('A B C D E', 'spaces')], ['two', listFrom('x y', 'spaces')], ['none', []]]);
+  const said: string[] = [];
+  const vars: Record<string, string> = {};
+  const eachEffects: Effects = {
+    check: async () => ({ yes: true, said: '' }),
+    act: async (node) => (said.push(fill(String(node.fields.line ?? node.fields.title), vars)), ''),
+    list: (node) => ({ name: String(node.fields.list), items: kept.get(String(node.fields.list)) }),
+  };
+  const go = async (nodes: unknown[], wires: unknown[]) => {
+    said.length = 0;
+    return walk(cleanGraph({ nodes: [{ id: 'go', type: 'on-button' }, ...nodes], wires }), 'go', eachEffects, [], vars);
+  };
+  const eachSteps = await go(
+    [{ id: 'e', type: 'list-each', fields: { list: 'rack' } }, { id: 'n', type: 'note-line', fields: { line: '{count}{item}' } }, { id: 'd', type: 'nudge', fields: { title: 'done {item}' } }],
+    [{ from: 'go', pin: 'then', to: 'e' }, { from: 'e', pin: 'each', to: 'n' }, { from: 'e', pin: 'done', to: 'd' }]
+  );
+  check('For each goes once for every one, in order, then on', said.join() === '1A,2B,3C,4D,5E,done {item}', said.join());
+  check('  ...writing down only the first few', eachSteps.filter((s) => s.node === 'n').length === 3);
+  await go(
+    [{ id: 'e', type: 'list-each', fields: { list: 'two' } }, { id: 'f', type: 'list-each', fields: { list: 'two' } }, { id: 'n', type: 'note-line', fields: { line: '{item}' } }, { id: 'm', type: 'note-line', fields: { line: 'out {item}' } }],
+    [{ from: 'go', pin: 'then', to: 'e' }, { from: 'e', pin: 'each', to: 'f' }, { from: 'f', pin: 'each', to: 'n' }, { from: 'f', pin: 'done', to: 'm' }]
+  );
+  check('  ...and one inside another hands the outer one its {item} back', said.join() === 'x,y,out x,x,y,out y', said.join());
+  kept.set('long', listFrom(Array(300).fill('a').join(' '), 'spaces'));
+  const longSteps = await go([{ id: 'e', type: 'list-each', fields: { list: 'long' } }, { id: 'n', type: 'note-line', fields: { line: 'x' } }], [{ from: 'go', pin: 'then', to: 'e' }, { from: 'e', pin: 'each', to: 'n' }]);
+  check('a long list is not taken for a loop with no wait', said.length === 300 && !longSteps.some((s) => s.result === 'failed'));
+  const roundSteps = await go([{ id: 'e', type: 'list-each', fields: { list: 'two' } }, { id: 'n', type: 'note-line', fields: { line: 'x' } }], [{ from: 'go', pin: 'then', to: 'e' }, { from: 'e', pin: 'each', to: 'n' }, { from: 'n', pin: 'then', to: 'e' }]);
+  check('  ...and one wired back into itself is', roundSteps.some((s) => s.result === 'failed' && /loop/.test(s.said)), roundSteps.at(-1)?.said);
+  const missing = await go([{ id: 'e', type: 'list-each', fields: { list: 'nope' } }], [{ from: 'go', pin: 'then', to: 'e' }]);
+  check('a list that is not there says so', missing.some((s) => s.result === 'failed' && /no list called "nope"/.test(s.said)));
+  const counted = await go(
+    [{ id: 'c', type: 'list-count', fields: { list: 'rack' } }, { id: 't', type: 'if-true', fields: { expr: 'a = 5' } }],
+    [{ from: 'go', pin: 'then', to: 't' }, { from: 'c', pin: 'value', to: 't', port: 'l-a' }]
+  );
+  check('how many there are goes along a wire', counted.some((s) => s.node === 't' && s.result === 'yes'), JSON.stringify(counted));
+  const filterShows = (fields: Record<string, string>) => specOf('list-keep')!.fields.filter((f) => fieldShown(f, { part: 'text', textTest: 'has', numberTest: 'least', ...fields })).map((f) => f.key);
+  check('a filter asks only for what it uses', filterShows({}).includes('value') && !filterShows({ textTest: 'number' }).includes('value') && !filterShows({ part: 'x' }).includes('to') && filterShows({ part: 'x', numberTest: 'between' }).includes('to') && !filterShows({ numberTest: 'between' }).includes('to'));
+  check('"ocr" and "array" find the boxes', searchBoxes('ocr')[0]?.spec.type === 'read-text' && searchBoxes('array').length >= 9);
+}
+
+console.log('\nLetters on their own');
+{
+  /** A picture from rows of text: each character a block of 4x4 pixels, of the color it stands for. */
+  const colors: Record<string, number> = { '.': 0xff204030, '#': 0xfff0e0c0, o: 0xff202020 };
+  const draw = (rows: string[]) => {
+    const width = rows[0]!.length * 4;
+    const pixels = new Uint32Array(width * rows.length * 4);
+    for (let i = 0; i < pixels.length; i++) pixels[i] = colors[rows[Math.floor(i / width / 4)]![Math.floor((i % width) / 4)]!]!;
+    return { pixels, width, height: rows.length * 4 };
+  };
+  const shapesIn = (rows: string[]) => {
+    const p = draw(rows);
+    return findShapes(p.pixels, p.width, p.height);
+  };
+  const tile = ['...........', '.#########.', '.##o######.', '.##o######.', '.##o######.', '.##o######.', '.##oooo###.', '.#########.', '...........', '...........', '...........', '...........', '...........'];
+  const onTile = shapesIn(tile);
+  check('a letter on a tile is found, and the tile is not', onTile.length === 1 && onTile[0]!.width === 16 && onTile[0]!.height === 20 && onTile[0]!.color === '#202020', JSON.stringify(onTile.map((s) => [s.width, s.height, s.color])));
+  const ringRows = ['..........', '...####...', '..##..##..', '..#....#..', '..#....#..', '..#....#..', '..##..##..', '...####...', '..........', '..........', '..........', '..........'];
+  const ring = shapesIn(ringRows);
+  // The hole may be found as a shape too (dropping it sooner lost 85 letters of 1,560): whichever was read better is kept.
+  const ringRead = oneOfEach(ring, ring.map((s) => ({ text: s.width === 24 ? 'O' : 'D', votes: s.width === 24 ? 5 : 2 })));
+  check('an O is found, and not the hole in it as well', ring.some((s) => s.width === 24) && ringRead.filter(Boolean).map((r) => r!.text).join() === 'O', JSON.stringify(ring.map((s) => [s.width, s.height])));
+  check('a plain picture has none', shapesIn(Array(10).fill('..........')).length === 0);
+  const bars = shapesIn(['............', '.##....#....', '.##....#....', '.##....#....', '.##....#....', '.##....####.', '............', '............', '............', '............']);
+  const heardL: Array<Said | null> = bars.map((s) => (s.solid ? null : { text: 'L', votes: 5 }));
+  check('a plain bar beside a letter of its height is an I', barsIn(bars, heardL, 'letters').map((s) => s?.text).sort().join() === 'I,L', JSON.stringify(barsIn(bars, heardL, 'letters')));
+  check('  ...and by itself is only a bar', barsIn(bars, bars.map(() => null), 'letters').every((s) => s === null) && barsIn(bars, heardL, 'numbers').filter(Boolean).length === 1);
+  const sheet = writeOut([...onTile, ...onTile], LAYOUTS[0]!);
+  check('written out, each has a line of its own', sheet.height === 2 * (LAYOUTS[0]!.tall + 36) && sheet.pixels.some((p) => p === 0xff000000) && sheet.pixels[0] === 0xffffffff);
+  check('one letter over and over is that letter', sameAllAlong('TTT', 'letters') === 'T' && sameAllAlong('00000', 'letters') === 'O' && sameAllAlong('l1I', 'letters') === 'I' && sameAllAlong('OOO', 'numbers') === '0' && sameAllAlong('I-JUU', 'letters') === 'U');
+  check('  ...and anything else is none', sameAllAlong('TTE', 'letters') === null && sameAllAlong('', 'letters') === null && sameAllAlong('***', 'both') === null);
+  const line = (at: number, layout: number, text: string): Heard => ({ text, x: 0, y: at * (LAYOUTS[layout]!.tall + 36) + 18, width: 50, height: LAYOUTS[layout]!.tall });
+  const votes = vote(2, [0, 1, 4].map((l) => ({ layout: LAYOUTS[l]!, words: [line(0, l, l === 1 ? 'KKKKK' : l === 4 ? 'HEXXX' : 'XXX'), line(1, l, l === 4 ? 'TTT' : 'tj')] })), 'letters');
+  check('layouts vote, and one whose own lead was misread has none', votes[0]?.text === 'X' && votes[0]?.votes === 2 && votes[1] === null, JSON.stringify(votes));
+  const holed = shapesIn(ringRows);
+  const byHole = oneOfEach(holed, holed.map((s) => (s.width === 24 ? null : { text: 'A', votes: 3 })));
+  check('a letter told by its hole is the whole letter', byHole.every((r, i) => !r || holed[i]!.width === 24) && byHole.filter(Boolean).length === 1, JSON.stringify(holed.map((s, i) => [s.width, byHole[i]?.text])));
+  check('one read inside another by fewer layouts is left out', oneOfEach(onTile, [{ text: 'L', votes: 6 }]).length === 1);
+  const word = draw(['......', '.o..o.', '.oooo.', '......']);
+  check('the color of writing is its own, not what is behind it', JSON.stringify(colorsOf(word.pixels, word.width, word.height, { x: 4, y: 4, width: 16, height: 8 })) === '{"color":"#202020","behind":"#204030"}');
+  const beige = (p: { pixels: Uint32Array; width: number; height: number }, color: string, near = 8) => findShapes(p.pixels, p.width, p.height, { color, near }).length;
+  check('a letter is found only on the color asked for, give or take', beige(draw(tile), '#f0e0c0') === 1 && beige(draw(tile), '#e8d8b8') === 1 && beige(draw(tile), '#204030') === 0 && beige(draw(tile), '#e0d0b0', 2) === 0);
+  check('  ...or on any of several', findShapes(draw(tile).pixels, draw(tile).width, draw(tile).height, { color: '#204030', near: 8, also: colorsIn('#112233, F0E0C0 and #12') }).length === 1 && colorsIn('#112233, F0E0C0 and #12').join() === '#112233,#f0e0c0');
+  check('  ...with the hole in it, which may be how it is told', beige(draw(ringRows), '#204030') === ring.length && beige(draw(ringRows), '#f0e0c0') < ring.length);
+  check('  ...and so is a word, and any will do when none is', isOnColor('#e8dca9', { color: '#e6d9a6', near: 2 }) && !isOnColor('#ffffff', { color: '#e6d9a6', near: 2 }) && !isOnColor(undefined, { color: '#e6d9a6', near: 100 }) && isOnColor(undefined));
+  const twice = scaled(word.pixels, word.width, word.height, 2);
+  check('made larger for small writing', twice.width === word.width * 2 && twice.pixels[0] === word.pixels[0]);
+}
 
 console.log('\nTemplates');
 for (const t of TEMPLATES) {

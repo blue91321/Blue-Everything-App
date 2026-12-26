@@ -336,21 +336,16 @@ async function startShuffle(
   const inPool = new Set(pool.map((x) => x.uri));
 
   /*
-   * Play lets the song on finish. It was a choice, "cut it off" or not, and
-   * the choice went: nothing here can empty a queue, so it is all adding to
-   * one, and cutting the song off bought only a skip. Spotify has no way to
-   * empty a queue, so instead the
-   * song already playing is started again as the only thing playing, at the
-   * point it had reached, and the shuffle is queued behind it. What was lined
-   * up after it — the rest of an album or playlist — is gone, the song carries
-   * on with at most a blip, and the shuffle begins when it ends. Songs you
-   * queued by hand in Spotify stay: the API cannot reach those.
+   * With music on, Play only adds to the queue: the song playing is left
+   * alone and the shuffle starts when it ends, because Spotify plays queued
+   * songs before the rest of an album or playlist. It used to start the song
+   * again at the point it had reached, to drop what the album had lined up
+   * after it, and that restart was audible (taken out 2026-12-03, asked for).
+   * The album underneath now waits behind the shuffle instead, and comes back
+   * after Stop. Only when the music is on the device Play picked: a Play sent
+   * to a Web Player while the desktop app plays has to start there.
    */
-  let carryOn: { uri: string; at: number } | null = null;
-  if (mode === 'play' && player?.is_playing && player.item?.uri.startsWith('spotify:track:')) {
-    // A moment has passed since it was asked; the song is put back where it was then.
-    carryOn = { uri: player.item.uri, at: player.progress_ms ?? 0 };
-  }
+  const behind = mode === 'queue' || (player?.is_playing === true && device.is_active === true);
 
   /*
    * Only the start is waited on: the music playing and the first song of the
@@ -365,19 +360,7 @@ async function startShuffle(
   let rest = 0;
   let waiting: string[] = [];
   try {
-    if (mode === 'play' && carryOn) {
-      await apiSend('spotify', 'PUT', `${API}/me/player/play?device_id=${encodeURIComponent(device.id)}`, {
-        uris: [carryOn.uri],
-        position_ms: carryOn.at,
-      });
-      await apiSend('spotify', 'PUT', `${API}/me/player/shuffle?state=false&device_id=${encodeURIComponent(device.id)}`, null);
-      // What is still queued from before plays next; take it over, then add ours.
-      waiting = ((await readQueue()) ?? []).filter((u) => u !== carryOn!.uri);
-      s.foreign.add(carryOn.uri);
-      const taken = adopt(s, waiting, inPool);
-      const dealt = await queueFirst(s, first.uri, waiting);
-      rest = ahead - taken - dealt;
-    } else if (mode === 'play') {
+    if (!behind) {
       // One song as the thing playing, the rest queued behind it — so the queue
       // is the whole list, and topping it up keeps the order intact.
       await startOn({ ...device, id: device.id }, first.uri);

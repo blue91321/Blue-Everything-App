@@ -40,12 +40,13 @@ import { db, tasks, changes, getSettings, raiseNudge } from '@everything/server/
 import { RELEASE_KIND } from './nudge-kinds.js';
 import { resolvePush } from '@everything/shared';
 import { isNewerChapter, worthPolling } from './identity.js';
-import { read, readPositions, write, alreadyRaised, inReleaseScope, isPutAway, type ReadingPosition, type Series, type Store } from './library.js';
+import { read, readPositions, write, alreadyRaised, type ReadingPosition, type Series, type Store } from './library.js';
 import { readSeries, MangaUpdatesError, SPACING_MS } from './mangaupdates.js';
 import { SourceError, effectiveUrl } from './sources.js';
 import { SuwayomiAdapter, DEFAULT_BASE_URL } from './suwayomi.js';
 import { suwayomiProcess } from './process.js';
 import { goneFromSource } from '../web/shelf.js';
+import { inReleaseScope, isPutAway } from './shelves.js';
 
 /**
  * How many series one sweep asks about.
@@ -396,7 +397,7 @@ export async function sweepReleases(now = Date.now()): Promise<SweepResult> {
 
       // Switched off, the chapter is still recorded below — only the nudge is skipped.
       // Narrowed to favourites or chosen shelves, if asked (More → New chapters): the chapter is still recorded.
-      const nudgeId = store.releaseNudges && !away && inReleaseScope(store.releaseNudgesFor, row)
+      const nudgeId = store.releaseNudges && !away && inReleaseScope(store.releaseNudgesFor, row, store)
         ? await raiseNudge(RELEASE_KIND, {
             title: row.title,
             body: `Chapter ${fresh} is out`,

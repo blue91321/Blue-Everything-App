@@ -73,7 +73,8 @@ import { noteKey } from '@everything/shared/notes';
 import { TONES, isToneName } from '@everything/shared/sound';
 import { designLength, designOf, localSoundPath, type SoundLine } from '../web/sound-design.js';
 import { dayMatches, fill, HELD_BECAUSE, isBetween, MEDIA_OPTIONS, phrasesOf, specOf, type NodeSpec } from '../web/catalogue.js';
-import { asNumber, formatNumber, MathError } from '../web/maths.js';
+import { ALONE_TESTS, BETWEEN, cleanItems, detailOf, eachOnce, flipped, inOrder, inShort, type ItemPart, joined, keepSome, listFrom, type ListItem, lookedUp, MOST_ITEMS, oneOf, type Order, setItem, type Split, textPasses, type Which, wordsOf } from '../web/lists.js';
+import { asNumber, evaluator, formatNumber, MathError } from '../web/maths.js';
 import { convertVoiceCommands } from './convert-voice.js';
 import { cleanGraph, RunStopped, walk, type Blueprint, type Effects, type GraphNode, type Inputs, type Step } from '../web/engine.js';
 import { normalKeys, parseTimeline, playable, timelineLength, type TimelineBar } from '../web/keys.js';
@@ -81,11 +82,13 @@ import {
   folderName,
   readBlueprints,
   readFolders,
+  readPlaces,
   readRuns,
   readVariables,
   StoreError,
   variableName,
   writeBlueprints,
+  writePlaces,
   writeRuns,
   writeVariables,
   type Folder,
@@ -93,6 +96,11 @@ import {
 } from './store.js';
 import { gameName, newId, staysFor, TEMPLATES } from './rules.js';
 import { forWait } from './fine-timer.js';
+import { localWordPath } from '../web/word-file.js';
+import { localMeaningsPath } from '../web/word-vectors.js';
+import { colorsIn } from '../web/letters.js';
+import { oddsOf, type Deal } from '../web/letter-odds.js';
+import { BUTTON_ROWS, buttonsIn, placeOf, takenBy, type ButtonRow, type Place, type Trim } from '../web/pictures.js';
 import { lastDue, nextDue } from '../web/schedule.js';
 
 const MINUTE = 60_000;
@@ -212,6 +220,38 @@ function flushVariables(): void {
 /** A variable as a word in a sentence: 12, not 12.000000001. */
 const asWord = (value: number | string) => (typeof value === 'number' ? formatNumber(value) : value);
 
+/**
+ * Lists, by name, shared by every blueprint as variables are. In memory only:
+ * one read off the screen is whatever the screen said, which is nobody's
+ * business once the app has closed.
+ */
+const lists = new Map<string, ListItem[]>();
+/** How many of one are sent to the screen to look at. */
+const LIST_SHOWN = 60;
+/** The oldest goes past this many. */
+const MOST_LISTS = 100;
+const NO_NAME = (box: string) => `"${box}" has no list named yet.`;
+
+/** A list's name as it is kept: "Found " and "found" are one. */
+function listName(raw: unknown, box: string): string {
+  const name = String(raw ?? '').trim().toLowerCase().slice(0, 40);
+  if (!name) throw new Error(NO_NAME(box));
+  return name;
+}
+
+function setList(name: string, items: ListItem[]): void {
+  lists.delete(name);
+  lists.set(name, items);
+  if (lists.size > MOST_LISTS) lists.delete(lists.keys().next().value!);
+}
+
+/** Those with anything read off the screen in them, which is what has a place on it. */
+function forgetReadLists(): void {
+  let any = false;
+  for (const [name, items] of [...lists]) if (items.some((i) => i.x !== undefined)) any = lists.delete(name) || any;
+  if (any) changes.emitChange(SCOPE);
+}
+
 /** "Every so many times": how far each box has counted, and to what. Also in memory. */
 const counters = new Map<string, { count: number; target: number; from: 'field' | 'wire'; times: number }>();
 
@@ -319,11 +359,11 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-/** Stop every run of a blueprint (or only those from one box), saying why. */
-function stopRuns(blueprint: string, reason: string, from?: string): number {
+/** Stop every run of a blueprint (or only those from one box, or all `but` one), saying why. */
+function stopRuns(blueprint: string, reason: string, from?: string, but?: string): number {
   let stopped = 0;
-  for (const [, run] of active) {
-    if (run.blueprint !== blueprint || (from && run.from !== from) || run.abort.signal.aborted) continue;
+  for (const [id, run] of active) {
+    if (id === but || run.blueprint !== blueprint || (from && run.from !== from) || run.abort.signal.aborted) continue;
     run.abort.abort(reason);
     stopped += 1;
   }
@@ -378,7 +418,56 @@ export type AgentTask =
    */
   | { do: 'ask'; ask: string; title: string; body: string; placeholder: string; color: string; seconds: number }
   /** Take a question away: the run that asked it was stopped. */
-  | { do: 'unask'; ask: string };
+  | { do: 'unask'; ask: string }
+  /**
+   * Pictures of windows, kept by name on the PC (`agent/pictures.ts`): taken of
+   * the one in front, or one of `exes`. Nothing here is ever handed one.
+   */
+  | {
+      do: 'picture-take';
+      name: string;
+      exes?: string[];
+      still: boolean;
+      normal: boolean;
+      trim: Trim;
+    }
+  /** Keep what is in one and not another. Answered with how much, in percent. */
+  | { do: 'picture-keep'; a: string; b: string; into: string; add: boolean }
+  /** Only how much differs. */
+  | { do: 'picture-differ'; a: string; b: string }
+  /** Where it was taken, or in a box, at `place` if it has been put somewhere. */
+  | { do: 'picture-show'; name: string; show: string; opacity: number; place?: Place }
+  /** Its box put up from the board to be placed, or done with. Answered with whether the game was open to go by. */
+  | { do: 'picture-box'; name: string; on: boolean; opacity: number; place?: Place; exes?: string[]; trim: Trim; write?: PictureWords }
+  /** Every one, for no name. */
+  | { do: 'picture-forget'; name: string }
+  /** Words made into a picture, to be shown by the window of one of `exes`, or the one in front. */
+  | ({ do: 'picture-write'; name: string; exes?: string[]; } & PictureWords)
+  /** Words some letters make, out of a file on the PC. Answered on `/api/blueprints/read` too. */
+  | { do: 'find-words'; path: string; skip?: string; letters: string; all: boolean; least: number; by: string; where: string; has: string[]; first?: string; holds?: string; shape?: string; needs?: string; smallest: boolean; most: number; hide: string[]; keep?: Deal; clear?: boolean; cover?: boolean; match?: { list: string[]; others: string[]; files: string[]; pairs?: string; alike: string; each: number } }
+  /** What a window, or a picture already taken, says. Answered on `/api/blueprints/read`. */
+  | { do: 'read-text'; exes?: string[]; picture?: string; trim: Trim; each: string; only: string; scale: number; on?: { color: string; near: number; also?: string[] } }
+  /** A sheet over a window to drag out the part a box looks at. Answered on `/api/blueprints/read` when let go of. */
+  | { do: 'draw-area'; exes?: string[]; picture?: string; trim: Trim }
+  | { do: 'draw-stop' };
+
+/** What "Write a picture" hands the PC: the agent's `Written`. */
+interface PictureWords {
+  words: string;
+  wide: number;
+  wrap: boolean;
+  color: string;
+  behind: string;
+  title: string;
+  corner: string[];
+  buttons: string[];
+  lit: number;
+  buttons2: string[];
+  lit2: number;
+  buttons3: string[];
+  litAre: string[];
+  marked: string[];
+}
 
 interface Job {
   id: string;
@@ -520,6 +609,16 @@ function triggerState(node: GraphNode, voice: VoiceFacts, seen: ReadonlySet<stri
       if (only === 'any-game' && !anyGameOpen()) return { state: 'idle', why: 'waiting for a game to be open' };
       return { state: 'live', why: game ? `${keys} in ${named}` : only === 'any-game' ? `${keys} in a game` : keys };
     }
+    case 'on-picture-button': {
+      const name = pictureNamed(node);
+      if (!name) return { state: 'dead', why: 'the button box has no picture named' };
+      const writers = list.filter((b) => b.enabled).flatMap((b) => b.graph.nodes.filter((n) => n.type === 'picture-write' && pictureNamed(n) === name && ['buttons', 'buttons2', 'buttons3', 'corner'].some((key) => String(n.fields[key] ?? '').trim())));
+      if (writers.length === 0) return { state: 'dead', why: `nothing puts buttons on a picture called "${name}"` };
+      if (!agentAround()) return { state: 'idle', why: 'waiting for the app on the PC' };
+      // Its window closing takes it off the screen, which the PC does not say.
+      const open = writers.some((n) => n.fields.which !== 'game' || gameOpen(String(n.fields.game ?? '')));
+      return pictureOf.has(name) && open ? { state: 'live', why: `buttons on "${name}"` } : { state: 'idle', why: `waiting for "${name}" to be showing` };
+    }
     case 'on-switch':
       return switchState(node, voice, seen);
     case 'on-stop':
@@ -545,6 +644,9 @@ function triggerState(node: GraphNode, voice: VoiceFacts, seen: ReadonlySet<stri
  * (or a blueprint whose switch only its own switch box flips) end the asking
  * rather than going round: a switch cannot be the thing that turns itself on.
  */
+/** The picture a box names, as it is kept, or nothing. */
+const pictureNamed = (node: GraphNode) => String(node.fields.name ?? '').trim().toLowerCase().slice(0, 40);
+
 function switchState(node: GraphNode, voice: VoiceFacts, seen: ReadonlySet<string>): { state: 'live' | 'idle' | 'dead'; why: string } {
   const name = switchName(node);
   if (!name) return { state: 'dead', why: 'the switch box has no switch named' };
@@ -655,6 +757,11 @@ async function pressInto(node: GraphNode): Promise<{ exes: string[]; label: stri
   return null;
 }
 
+/** Reading starts Windows' text reader the first time, and a window full of shapes takes a moment. */
+const READ_MS = 25_000;
+/** The agent gives a drawing up after three minutes; a little longer, so its answer is heard. */
+const DRAW_MS = 3 * 60_000 + 10_000;
+
 /**
  * Ask the agent to do something on the PC, and wait until it says it has. A
  * refusal it gives (nothing is playing, a game gone from disk) is the step's
@@ -665,7 +772,7 @@ function agentDo(task: AgentTask, what: string): Promise<unknown> {
     return Promise.reject(new Error(`Nothing on the PC can ${what}: the agent isn't running there.`));
   }
   const hold =
-    task.do === 'keys' ? task.hold : task.do === 'timeline' ? task.totalMs : task.do === 'ask' ? task.seconds * 1000 + 10_000 : 0;
+    task.do === 'keys' ? task.hold : task.do === 'timeline' ? task.totalMs : task.do === 'ask' ? task.seconds * 1000 + 10_000 : task.do === 'read-text' || task.do === 'find-words' ? READ_MS : task.do === 'draw-area' ? DRAW_MS : 0;
   return new Promise((resolve, reject) => {
     const job: Job = {
       id: newId(),
@@ -711,6 +818,69 @@ async function gameLabel(exe: string): Promise<string> {
   return row?.label ?? gameName(exe).replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+/**
+ * Whose each picture is, by its name. A run is over the moment its picture is
+ * taken, so switching the blueprint off has no run to end and would leave what
+ * it shows on the screen.
+ */
+const pictureOf = new Map<string, string>();
+/** Where each picture's box was left, kept whether or not there is a picture now. */
+const places = readPlaces();
+
+/** Let go of a blueprint's pictures, or of all of them. The PC away is fine: it lets go by itself. */
+function forgetPictures(blueprint?: string): void {
+  for (const [name, owner] of [...pictureOf]) {
+    if (blueprint && owner !== blueprint) continue;
+    pictureOf.delete(name);
+    agentDo({ do: 'picture-forget', name }, 'forget a picture').catch(() => undefined);
+  }
+}
+
+/** A picture's name as it is kept: "Now " and "now" are one. */
+function pictureName(raw: unknown, box: string): string {
+  const name = String(raw ?? '').trim().toLowerCase().slice(0, 40);
+  if (!name) throw new Error(`"${box}" has no picture named yet.`);
+  return name;
+}
+
+/** What a "Take a picture" leaves out, which is nothing unless it says part of the window. */
+function trimOf(fields: GraphNode['fields']): Trim {
+  const out = (key: string) => (fields.area === 'part' ? Number(fields[key]) || 0 : 0);
+  return { left: out('left'), right: out('right'), top: out('top'), bottom: out('bottom') };
+}
+
+/** Everything a "Write a picture" box says and how it looks, with each of its texts filled in by `say`. */
+/** Names with commas between. */
+const namesIn = (words: string): string[] => words.split(/[,\n]/).map((name) => name.trim()).filter(Boolean);
+
+const writtenAs = (fields: GraphNode['fields'], say: (key: string) => string): Omit<PictureWords, 'words'> => ({
+  wide: Number(fields.wide) || 40,
+  wrap: fields.long === 'wrap',
+  color: String(fields.color ?? ''),
+  behind: String(fields.behind ?? ''),
+  title: say('title').trim().slice(0, 200),
+  corner: buttonsIn(say('corner')).slice(0, 8),
+  buttons: buttonsIn(say('buttons')),
+  lit: Math.round(Number(fields.lit)) || 0,
+  buttons2: buttonsIn(say('buttons2')),
+  lit2: Math.round(Number(fields.lit2)) || 0,
+  buttons3: buttonsIn(say('buttons3')),
+  litAre: namesIn(say('litAre')),
+  marked: namesIn(say('marked')),
+});
+
+/** A sum of a list's details, read by the same maths as every other sum here. */
+const readSum = (sum: string) => {
+  const work = evaluator(sum);
+  return (words: Record<string, string | number>) => work({ letter: () => undefined, word: (name) => (Object.hasOwn(words, name) ? words[name] : undefined) });
+};
+
+/** The rule for anything that looks at a window: it obeys "Notice what I'm doing", and says so. */
+async function mayLook(): Promise<void> {
+  if ((await getSettings()).noticeActivity) return;
+  throw new Error('The PC app is set not to look at what you are doing, so it will not take a picture of a window. Settings → Notifications switches that.');
+}
+
 /** Ends when the run is stopped, so a wait on somebody else can be cut short. */
 function untilStopped(signal: AbortSignal): Promise<never> {
   return new Promise((_, reject) => {
@@ -723,6 +893,7 @@ function untilStopped(signal: AbortSignal): Promise<never> {
 function effectsFor(run: Run, vars: Record<string, string>, signal: AbortSignal): Effects {
   const dry = run.dry;
   let shownAt = 0;
+  let breathedAt = performance.now();
   /**
    * What a test set its variables to, so the boxes after a Set read what it
    * would have set, and nothing real changes. Null is forgotten.
@@ -733,6 +904,62 @@ function effectsFor(run: Run, vars: Record<string, string>, signal: AbortSignal)
     if (rehearsed.has(name)) return rehearsed.get(name) ?? startOf(name, run.blueprint);
     return variables.get(name) ?? startOf(name, run.blueprint);
   };
+  /** What a test made its lists, so the boxes after it work on those and the real ones are left alone. */
+  const rehearsedLists = new Map<string, ListItem[]>();
+  const listNamed = (name: string) => rehearsedLists.get(name) ?? lists.get(name);
+  const listIn = (node: GraphNode, box: string): { name: string; items: ListItem[] } => {
+    const name = listName(node.fields.list, box);
+    const items = listNamed(name);
+    if (!items) throw new Error(`There is no list called "${name}" yet: "Read text" or "Make a list" makes one.`);
+    return { name, items };
+  };
+  /** Which detail of its things a list box goes by, when it goes by one. */
+  const detailIn = (node: GraphNode, part: ItemPart, box: string) => {
+    if (part !== 'info' && part !== 'says') return undefined;
+    const by = text(node, 'by', vars).trim();
+    if (!by) throw new Error(`"${box}" goes by a detail, and none is named yet.`);
+    return detailOf(by, readSum);
+  };
+  /** Keep what a box made, and say it. An empty name is the list it came from. */
+  const keepList = (name: string, items: ListItem[]): string => {
+    (dry ? rehearsedLists.set.bind(rehearsedLists) : setList)(name, items);
+    vars.how_many = String(items.length);
+    return `"${name}" has ${inShort(items)}`;
+  };
+  /** What a box that goes through a word list asks for, whichever one it is. */
+  const wordTask = (node: GraphNode, words: Record<string, string>, box: string) => {
+    const path = localWordPath(text(node, 'path', words));
+    const skipped = text(node, 'skip', words).trim();
+    const skip = skipped ? localWordPath(skipped) : undefined;
+    const kept = text(node, 'within', words).trim();
+    const within = kept ? localWordPath(kept) : undefined;
+    if (!text(node, 'path', words).trim()) throw new Error(`"${box}" has no word list yet: the full path of one on your PC.`);
+    if (!path || skip === null || within === null) throw new Error("A word list is a .txt, .csv, .tsv or .json file on one of your PC's own drives, by its full path.");
+    const [first, holds, shape] = ['first', 'holds', 'shape'].map((key) => known(node, key, words).slice(0, 2000));
+    const letters = text(node, 'letters', words).replace(/\s+/g, '').slice(0, 200);
+    // A shape is enough on its own: the letters only say which words can be made, and without them any can.
+    const anyWord = Boolean(shape) && node.type === 'find-words' && !letters;
+    if (!anyWord && (!letters || /\{\w+\}/.test(letters))) throw new Error(`"${box}" has no letters to make words from.`);
+    // A comparison has {details} in it, which are the word's and not the run's.
+    const needs = text(node, 'needs', words).slice(0, 5000);
+    return {
+      do: 'find-words' as const,
+      path,
+      ...(skip ? { skip } : {}),
+      ...(within ? { within } : {}),
+      letters,
+      least: Number(node.fields.least),
+      by: text(node, 'by', words),
+      where: text(node, 'where', words).trim(),
+      has: text(node, 'has', words).split(',').map((h) => h.trim()).filter(Boolean),
+      ...(first ? { first } : {}),
+      ...(holds ? { holds } : {}),
+      ...(shape ? { shape } : {}),
+      ...(needs ? { needs } : {}),
+      most: Number(node.fields.most),
+    };
+  };
+
   /** A text box with its `{words}` filled in: the run's own, then the variables. */
   const text = (node: GraphNode, key: string, words: Record<string, string>): string => {
     const named: Record<string, string> = {};
@@ -746,6 +973,8 @@ function effectsFor(run: Run, vars: Record<string, string>, signal: AbortSignal)
     }
     return fill(String(node.fields[key] ?? ''), { ...named, ...words }).trim();
   };
+  /** The same, where a variable nothing has set yet is nothing, and not its own name. */
+  const known = (node: GraphNode, key: string, words: Record<string, string>): string => text(node, key, words).replace(/\{\w+\}/g, '').trim();
   /** Said once, the first time a run settles in to wait, so the screen shows it going. */
   const settle = () => {
     if (dry || run.waiting) return;
@@ -757,10 +986,27 @@ function effectsFor(run: Run, vars: Record<string, string>, signal: AbortSignal)
 
     variable,
 
+    list(node: GraphNode) {
+      const name = listName(node.fields.list, specOf(node.type)!.label);
+      return { name, items: listNamed(name) };
+    },
+
     async pause(ms: number) {
       if (dry) return;
       settle();
       await sleep(ms, signal);
+    },
+
+    // Nothing in a long list waits on anything, so without this the server
+    // answers nobody, the press on Stop included, until the list is done.
+    breathe() {
+      if (performance.now() - breathedAt < 20) return undefined;
+      return new Promise<void>((resolve) =>
+        setImmediate(() => {
+          breathedAt = performance.now();
+          resolve();
+        })
+      );
     },
 
     alive() {
@@ -810,6 +1056,26 @@ function effectsFor(run: Run, vars: Record<string, string>, signal: AbortSignal)
           // Asked for real in a Test too, like every check: it changes nothing.
           const yes = (await agentDo({ do: 'held', keys }, `see whether ${keys} is held`)) === true;
           return { yes, said: `${keys} is ${yes ? 'held down' : 'not held'}` };
+        }
+        case 'if-picture': {
+          const a = pictureName(node.fields.a, 'Do pictures differ?');
+          const b = pictureName(node.fields.b, 'Do pictures differ?');
+          const least = Number(node.fields.least);
+          // A test takes no pictures, so there are none to ask about.
+          if (dry) return { yes: false, said: `Would compare "${a}" with "${b}"` };
+          const by = Number(await agentDo({ do: 'picture-differ', a, b }, 'compare two pictures')) || 0;
+          return { yes: by >= least, said: `"${a}" is ${formatNumber(by)}% different from "${b}"` };
+        }
+        case 'if-list': {
+          const name = listName(node.fields.list, 'Is it in a list?');
+          const items = listNamed(name);
+          if (!items) return { yes: false, said: `There is no list called "${name}" yet` };
+          if (node.fields.ask === 'any') return { yes: items.length > 0, said: `"${name}" has ${inShort(items)}` };
+          const test = String(node.fields.test);
+          const value = text(node, 'value', vars);
+          if (!value && !ALONE_TESTS.includes(test)) throw new Error('"Is it in a list?" has no text to look for yet.');
+          const hit = items.find((i) => textPasses(i.text, test, value));
+          return { yes: !!hit, said: hit ? `"${hit.text}" is in "${name}"` : `None of the ${items.length} in "${name}"` };
         }
         case 'if-switch': {
           const name = switchName(node);
@@ -942,6 +1208,11 @@ function effectsFor(run: Run, vars: Record<string, string>, signal: AbortSignal)
           const ms = amount * (unit === 'millisecond' ? 1 : unit === 'second' ? 1000 : MINUTE);
           await sleep(Math.min(24 * 60 * MINUTE, Math.max(1, ms)), signal);
           return `Waited ${said}`;
+        }
+        case 'stop-others': {
+          if (dry) return 'Would stop anything else this blueprint is still doing';
+          const ended = stopRuns(run.blueprint, 'Stopped: a newer run took over.', undefined, run.id);
+          return ended ? `Stopped ${ended} other run${ended === 1 ? '' : 's'}` : 'Nothing else was going';
         }
         case 'set-variable': {
           const name = variableName(node.fields.name);
@@ -1108,6 +1379,275 @@ function effectsFor(run: Run, vars: Record<string, string>, signal: AbortSignal)
           if (dry) return `Would press ${keys}${hold ? `, held ${hold} ms` : ''}${where}`;
           const pressed = await agentDo({ do: 'keys', keys, hold, ...(into ? { into: into.exes } : {}) }, `press ${keys}`);
           return into && pressed === false ? skipped(keys) : `Pressed ${keys}`;
+        }
+        case 'picture-take': {
+          const name = pictureName(node.fields.name, 'Take a picture');
+          const exe = node.fields.which === 'game' ? String(node.fields.game) : '';
+          if (node.fields.which === 'game' && !exe) throw new Error('"Take a picture" has no game picked yet.');
+          const what = exe ? await gameLabel(exe) : 'the window in front';
+          await mayLook();
+          if (dry) return `Would take a picture of ${what}, called "${name}"`;
+          await agentDo(
+            {
+              do: 'picture-take',
+              name,
+              ...(exe ? { exes: [exe] } : {}),
+              still: node.fields.when === 'still',
+              normal: node.fields.as === 'normal',
+              trim: trimOf(node.fields),
+            },
+            `take a picture of ${what}`
+          );
+          pictureOf.set(name, run.blueprint);
+          return `Took a picture of ${what}, called "${name}"`;
+        }
+        case 'picture-write': {
+          const name = pictureName(node.fields.name, 'Write a picture');
+          const exe = node.fields.which === 'game' ? String(node.fields.game ?? '') : '';
+          if (node.fields.which === 'game' && !exe) throw new Error('"Write a picture" has no game picked yet.');
+          const words = text(node, 'words', vars).slice(0, 20_000);
+          const look = writtenAs(node.fields, (key) => text(node, key, vars));
+          if (!words.trim() && !look.title && look.buttons.length + look.buttons2.length + look.buttons3.length + look.corner.length === 0) throw new Error('"Write a picture" has nothing to say yet.');
+          const lines = words.split('\n').length;
+          if (dry) return `Would write ${lines} line${lines === 1 ? '' : 's'} as the picture "${name}"`;
+          await agentDo({ do: 'picture-write', name, ...(exe ? { exes: [exe] } : {}), words, ...look }, 'write a picture');
+          pictureOf.set(name, run.blueprint);
+          return `Wrote ${lines} line${lines === 1 ? '' : 's'} as the picture "${name}"`;
+        }
+        case 'find-words': {
+          const into = listName(node.fields.into, 'Find words');
+          const task = wordTask(node, vars, 'Find words');
+          // Only a file is read, so a test does it too, and has something to go on with.
+          const answer = (await agentDo({ ...task, all: node.fields.use === 'all', smallest: node.fields.order === 'up', hide: String(node.fields.hide ?? '').split(',').map((h) => h.trim()).filter(Boolean) }, 'look through a word list')) as
+            | { items?: unknown; total?: unknown }
+            | undefined;
+          const items = cleanItems(answer?.items);
+          const total = Number(answer?.total) || items.length;
+          vars.found = String(total);
+          return `${total} word${total === 1 ? '' : 's'} from ${task.letters}. ${keepList(into, items)}`;
+        }
+        case 'words-match': {
+          const box = 'Words that go together';
+          const { items: first } = listIn(node, box);
+          const { items: second } = listIn({ ...node, fields: { ...node.fields, list: node.fields.others } }, box);
+          const into = listName(node.fields.into, box);
+          const files = text(node, 'files', vars).split(';').map((f) => f.trim()).filter(Boolean).slice(0, 3);
+          const pairs = text(node, 'pairs', vars);
+          const [path, skip] = ['path', 'skip'].map((key) => text(node, key, vars)) as [string, string];
+          if (!files.length) throw new Error(`"${box}" has no word meanings yet: the full path of a file of them on your PC.`);
+          if ([...files, ...(pairs ? [pairs] : [])].some((f) => localMeaningsPath(f) === null)) throw new Error("Word meanings are a .txt, .vec, .csv, .tsv or .bytes file on one of your PC's own drives, or in a Unity game's: resources.assets#its_name.");
+          if ([path, skip].some((f) => f && localWordPath(f) === null)) throw new Error("A word list is a .txt, .csv, .tsv or .json file on one of your PC's own drives, by its full path.");
+          vars.found = '0';
+          vars.alone = first.map((i) => i.text).join(', ');
+          // Nothing on one of the lists is nothing to match, and not worth reading the files for.
+          if (!first.length || !second.length) return { said: `There is nothing to match: ${keepList(into, [])}`, pin: 'none' };
+          const answer = (await agentDo(
+            {
+              do: 'find-words',
+              path: path ? localWordPath(path)! : '',
+              ...(skip ? { skip: localWordPath(skip)! } : {}),
+              letters: known(node, 'letters', vars).replace(/\s+/g, '').slice(0, 200),
+              all: false,
+              least: 1,
+              by: text(node, 'by', vars),
+              where: '',
+              has: [],
+              needs: text(node, 'needs', vars).slice(0, 5000),
+              smallest: false,
+              most: Number(node.fields.most),
+              hide: String(node.fields.hide ?? '').split(',').map((h) => h.trim()).filter(Boolean),
+              match: {
+                list: first.slice(0, 200).map((i) => i.text),
+                others: second.map((i) => i.text),
+                files: files.map((f) => localMeaningsPath(f)!),
+                ...(pairs ? { pairs: localMeaningsPath(pairs)! } : {}),
+                alike: text(node, 'alike', vars).trim(),
+                each: Number(node.fields.each),
+              },
+            },
+            'match words'
+          )) as { items?: unknown; total?: unknown; alone?: unknown } | undefined;
+          const items = cleanItems(answer?.items);
+          vars.found = String(Number(answer?.total) || items.length);
+          vars.alone = typeof answer?.alone === 'string' ? answer.alone.slice(0, 2000) : '';
+          if (!items.length) return { said: `None of ${second.length} go with any of ${first.length}. ${keepList(into, [])}`, pin: 'none' };
+          return { said: `${vars.found} pair${vars.found === '1' ? '' : 's'}. ${keepList(into, items)}`, pin: 'then' };
+        }
+        case 'letters-keep': {
+          const into = listName(node.fields.into, 'Best letters to keep');
+          const clear = node.fields.aim === 'clear';
+          // How good a word is has no say in whether the letters can be used up.
+          const task = { ...wordTask(node, vars, 'Best letters to keep'), ...(clear ? { by: '', clear } : {}) };
+          const odds = text(node, 'odds', vars).trim();
+          if (!oddsOf(odds)) throw new Error('"Best letters to keep" needs how often each letter comes like this: A 9, B 2, C 2.');
+          const even = node.fields.deal === 'even';
+          const keep = { odds, vowels: even ? Number(node.fields.vowels) : 0, evens: Number(node.fields.evens), fewest: Number(node.fields.fewest), most: Number(node.fields.highest) };
+          const answer = (await agentDo({ ...task, all: false, smallest: false, hide: [], keep }, 'work out which letters to keep')) as { items?: unknown; now?: unknown; best?: unknown } | undefined;
+          const items = cleanItems(answer?.items);
+          const top = items[0];
+          if (!top) return { said: clear ? `No swap of ${task.letters} leaves letters that can all be used` : 'No word in that list fits what was asked for', pin: 'none' };
+          vars.keep = top.text;
+          vars.swap = String(top.info?.swap ?? '');
+          vars.average = String(top.info?.average ?? 0);
+          vars.chance = String(top.info?.chance ?? 0);
+          vars.hopes = String(top.info?.hopes ?? '');
+          vars.best_word = typeof answer?.now === 'string' ? answer.now : 'nothing';
+          vars.best_now = String(Number(answer?.best) || 0);
+          if (clear) return { said: `Keep ${vars.keep}, swap ${vars.swap}: all of them can be used ${vars.chance}% of the time. ${keepList(into, items)}`, pin: 'then' };
+          return { said: `Keep ${vars.keep}, swap ${vars.swap}: ${vars.average} on average, from ${vars.best_now} now (${vars.best_word}). ${keepList(into, items)}`, pin: 'then' };
+        }
+        case 'letters-use': {
+          const [into, others] = [listName(node.fields.into, 'Use up the letters'), listName(node.fields.others, 'Use up the letters')];
+          if (into === others) throw new Error('"Use up the letters" keeps two lists, so they need two names.');
+          const task = wordTask(node, vars, 'Use up the letters');
+          const answer = (await agentDo({ ...task, all: false, smallest: false, hide: String(node.fields.hide ?? '').split(',').map((h) => h.trim()).filter(Boolean), cover: true }, 'work out how to use up the letters')) as
+            | { items?: unknown; total?: unknown }
+            | undefined;
+          const items = cleanItems(answer?.items);
+          const many = Number(answer?.total) || 0;
+          const words = items.slice(0, many);
+          const ways = items.slice(many);
+          const best = ways[0];
+          if (!best || words.length === 0) return { said: `No word in that list can be made from ${task.letters}`, pin: 'none' };
+          vars.words = best.text;
+          vars.total = String(best.info?.by ?? 0);
+          vars.left = String(best.info?.left ?? '');
+          vars.left_over = String([...vars.left].length);
+          keepList(others, ways);
+          const said = `${vars.words}: ${vars.left ? `${vars.left} left over` : `all of ${task.letters}`}. ${keepList(into, words)}`;
+          return { said, pin: vars.left ? 'some' : 'then' };
+        }
+        case 'picture-keep': {
+          const [a, b, into] = ['a', 'b', 'into'].map((key) => pictureName(node.fields[key], 'Keep the difference')) as [string, string, string];
+          if (into === a || into === b) throw new Error(`"Keep the difference" would write over "${into}": keep it under another name.`);
+          vars.different = '0';
+          if (dry) return `Would keep what is different in "${a}" from "${b}", as "${into}"`;
+          const changed = Number(await agentDo({ do: 'picture-keep', a, b, into, add: node.fields.how !== 'fresh' }, 'compare two pictures')) || 0;
+          pictureOf.set(into, run.blueprint);
+          vars.different = formatNumber(changed);
+          return changed === 0 ? `"${a}" is no different from "${b}"` : `Kept what is different in "${a}" from "${b}" (${vars.different}%), as "${into}"`;
+        }
+        case 'picture-show': {
+          const name = pictureName(node.fields.name, 'Show a picture');
+          if (dry) return `Would show the picture "${name}"`;
+          await agentDo(
+            { do: 'picture-show', name, show: String(node.fields.show), opacity: Number(node.fields.opacity), place: places.get(name) },
+            'show a picture'
+          );
+          return `Showing the picture "${name}"`;
+        }
+        case 'read-text': {
+          const into = listName(node.fields.into, 'Read text');
+          const which = String(node.fields.which);
+          const exe = which === 'game' ? String(node.fields.game ?? '') : '';
+          if (which === 'game' && !exe) throw new Error('"Read text" has no game picked yet.');
+          const picture = which === 'picture' ? pictureName(node.fields.picture, 'Read text') : undefined;
+          const what = picture ? `the picture "${picture}"` : exe ? await gameLabel(exe) : 'the window in front';
+          const also = colorsIn(text(node, 'also', vars));
+          const on = node.fields.on === 'color' ? { color: String(node.fields.behind), near: Number(node.fields.near), ...(also.length ? { also } : {}) } : undefined;
+          if (on && !on.color) throw new Error('"Read text" is to read only what is on one color, and has none picked yet.');
+          await mayLook();
+          if (dry) {
+            const last = listNamed(into);
+            vars.how_many = String(last?.length ?? 0);
+            // What it read last stands in, so the boxes after it can be tried on something real.
+            return last ? `Would read ${what}. Going by what is in "${into}" now: ${inShort(last)}` : `Would read ${what}, into "${into}"`;
+          }
+          const items = cleanItems(
+            await agentDo(
+              {
+                do: 'read-text',
+                ...(picture ? { picture } : exe ? { exes: [exe] } : {}),
+                trim: trimOf(node.fields),
+                each: String(node.fields.each),
+                only: String(node.fields.only),
+                scale: node.fields.each === 'letter' ? 1 : Number(node.fields.size) || 1,
+                ...(on ? { on } : {}),
+              },
+              `read ${what}`
+            )
+          );
+          return `Read ${what}: ${keepList(into, items)}`;
+        }
+        case 'list-make': {
+          const into = listName(node.fields.into, 'Make a list');
+          const made = listFrom(known(node, 'words', vars), node.fields.split as Split);
+          const was = node.fields.how === 'add' ? (listNamed(into) ?? []) : [];
+          const full = was.length + made.length > MOST_ITEMS;
+          return `${keepList(into, [...was, ...made].slice(0, MOST_ITEMS))}${full ? `, which is as many as a list holds` : ''}`;
+        }
+        case 'list-flip': {
+          const name = listName(node.fields.list, 'Put in or take out');
+          const what = known(node, 'value', vars);
+          if (!what) throw new Error('"Put in or take out" has nothing to put in yet.');
+          const was = listNamed(name) ?? [];
+          const now = flipped(was, what).slice(0, MOST_ITEMS);
+          return `${now.length > was.length ? 'Put in' : 'Took out'} "${what}". ${keepList(name, now)}`;
+        }
+        case 'look-up': {
+          const words = namesIn(known(node, 'words', vars));
+          const found = lookedUp(words, text(node, 'table', vars), node.fields.missing === 'keep');
+          const said = found.join(BETWEEN[String(node.fields.between)] ?? ', ');
+          vars.looked_up = said;
+          vars.how_many = String(found.length);
+          const saveAs = variableName(node.fields.saveAs);
+          if (saveAs) {
+            if (dry) rehearsed.set(saveAs, said);
+            else setVariable(saveAs, said);
+          }
+          return `${found.length} of ${words.length} in the table${said ? `: "${said.length > 120 ? `${said.slice(0, 119)}…` : said}"` : ''}${saveAs ? `, kept as {${saveAs}}` : ''}`;
+        }
+        case 'list-keep': {
+          const { name, items } = listIn(node, 'Filter a list');
+          const part = node.fields.part as ItemPart;
+          const value = part === 'color' || part === 'behind' ? String(node.fields.colorIs) : text(node, 'value', vars);
+          const wordy = part === 'text' || part === 'says';
+          const test = String(wordy ? node.fields.textTest : node.fields.numberTest);
+          const detail = detailIn(node, part, 'Filter a list');
+          if (wordy && !value && !ALONE_TESTS.includes(test)) throw new Error('"Filter a list" has no text to look for yet.');
+          const left = keepSome(items, { part, test, value, from: Number(node.fields.from), to: Number(node.fields.to), not: node.fields.not === 'drop', detail });
+          const into = String(node.fields.into ?? '').trim() ? listName(node.fields.into, 'Filter a list') : name;
+          return `Kept ${left.length} of ${items.length}. ${keepList(into, left)}`;
+        }
+        case 'list-sort': {
+          const { name, items } = listIn(node, 'Sort a list');
+          const order = String(node.fields.order);
+          let out = order === 'same' ? items : inOrder(items, order as Order, node.fields.part as ItemPart, undefined, order === 'up' || order === 'down' ? detailIn(node, node.fields.part as ItemPart, 'Sort a list') : undefined);
+          if (node.fields.repeats === 'drop') out = eachOnce(out);
+          const most = Number(node.fields.most);
+          if (most > 0) out = out.slice(0, most);
+          const into = String(node.fields.into ?? '').trim() ? listName(node.fields.into, 'Sort a list') : name;
+          return keepList(into, out);
+        }
+        case 'list-get': {
+          const { name, items } = listIn(node, 'Get one from a list');
+          const item = oneOf(items, node.fields.which as Which, Number(node.fields.number));
+          if (!item) return { said: `"${name}" has ${items.length === 0 ? 'nothing in it' : `only ${items.length}`}`, pin: 'none' };
+          setItem(vars, item);
+          return { said: `Got "${item.text}" from "${name}"`, pin: 'then' };
+        }
+        case 'list-words': {
+          const { items } = listIn(node, 'List to words');
+          const each = String(node.fields.each || '{item}');
+          // A detail this one does not have is nothing, and not its own name.
+          const words = joined(items, String(node.fields.between), (item, at) => fill(each, { ...Object.fromEntries(variables), ...Object.fromEntries(rehearsed), ...vars, ...wordsOf(item), count: String(at + 1) } as Record<string, string>).replace(/\{item_\w+\}/g, '')).slice(0, 20_000);
+          vars.list = words;
+          vars.how_many = String(items.length);
+          const saveAs = variableName(node.fields.saveAs);
+          if (saveAs) {
+            if (dry) rehearsed.set(saveAs, words);
+            else setVariable(saveAs, words);
+          }
+          return `${words ? `"${words.length > 120 ? `${words.slice(0, 119)}…` : words}"` : 'Nothing in it'}${saveAs ? `, kept as {${saveAs}}` : ''}`;
+        }
+        case 'picture-forget': {
+          const name = String(node.fields.name ?? '').trim() ? pictureName(node.fields.name, 'Forget a picture') : '';
+          const what = name ? `the picture "${name}"` : 'every picture';
+          if (dry) return `Would forget ${what}`;
+          await agentDo({ do: 'picture-forget', name }, 'forget a picture');
+          if (name) pictureOf.delete(name);
+          else pictureOf.clear();
+          return `Forgot ${what}`;
         }
         case 'open-url': {
           const url = text(node, 'url', vars);
@@ -1379,6 +1919,31 @@ function hotkeyPressed(keys: string, watched = false, front: string | null = nul
   }
 }
 
+/** A button on a picture was pressed: start what listens for it, over again if it was still going. Says how many did. */
+function buttonPressed(name: string, number: number, button: string, row: ButtonRow, right: boolean): number {
+  let started = 0;
+  for (const bp of list) {
+    if (!bp.enabled || bp.stopped) continue;
+    for (const node of bp.graph.nodes) {
+      if (node.type !== 'on-picture-button' || pictureNamed(node) !== name) continue;
+      const from = String(node.fields.row ?? 'any');
+      if (from !== 'any' && from !== row) continue;
+      const mouse = String(node.fields.mouse ?? 'left');
+      if (mouse !== 'either' && (mouse === 'right') !== right) continue;
+      const want = String(node.fields.button ?? '').trim().toLowerCase();
+      if (want && want !== button.toLowerCase()) continue;
+      started += 1;
+      stopRuns(bp.id, `Started again: "${button}" was pressed.`, node.id);
+      setImmediate(() => {
+        void start(bp, node.id, { button, button_number: String(number) }, false, 0, true).catch((error) =>
+          console.warn(`[blueprints] ${bp.name} failed:`, (error as Error).message)
+        );
+      });
+    }
+  }
+  return started;
+}
+
 /**
  * A switch changed: end what "A switch turns on" started where its box says
  * turning off does, then start what listens for this change. Only on a real
@@ -1441,7 +2006,18 @@ function listen(): Array<() => void> {
     const want = String(node.fields.contains ?? '').trim().toLowerCase();
     return !want || title.toLowerCase().includes(want);
   };
+  // "Notice what I'm doing" switched off while there are pictures, or lists of
+  // what a window said: let go of them now. Not from `attention`, which is said only when something moved.
+  const settingsChanged = (event: { scope: string }) => {
+    if ((pictureOf.size === 0 && lists.size === 0) || (event.scope !== 'settings' && event.scope !== 'all')) return;
+    void mayLook().catch(() => {
+      forgetPictures();
+      forgetReadLists();
+    });
+  };
+  changes.on('change', settingsChanged);
   return [
+    () => void changes.off('change', settingsChanged),
     happenings.hear('attention', (a: Happenings['attention']) => {
       // Kept before it is replaced: going straight from one game to another is a start too.
       const wasPlaying = attention?.state === 'in-game' ? attention.game : null;
@@ -1503,7 +2079,7 @@ function baseOf(bp: Blueprint): number {
 /** A graph without where its boxes sit: what it does, for telling a change from a tidy-up. */
 function behaviour(graph: Blueprint['graph']): string {
   return JSON.stringify({
-    nodes: graph.nodes.map(({ x: _x, y: _y, color: _color, ...rest }) => rest),
+    nodes: graph.nodes.map(({ x: _x, y: _y, color: _color, folded: _folded, ...rest }) => rest),
     wires: graph.wires.map(({ id: _id, ...rest }) => rest),
   });
 }
@@ -1590,6 +2166,7 @@ async function sampleVars(bp: Blueprint, from: string): Promise<Record<string, s
     count: '1',
     ...(node?.type === 'on-time' ? { time: String(node.fields.at) } : {}),
     ...(node?.type === 'on-every' ? { time: clock() } : {}),
+    ...(node?.type === 'on-picture-button' ? { button: String(node.fields.button || 'a button'), button_number: '1' } : {}),
   };
 }
 
@@ -1610,6 +2187,8 @@ function present() {
     switchesOn: [...switches].filter(([, on]) => on).map(([name]) => name).sort(),
     /** Every variable and what it holds, for the side column and the maths boxes' previews. */
     variables: Object.fromEntries([...variables].sort(([a], [b]) => a.localeCompare(b))),
+    /** Every list, how many are in it, and the first of them to look at. */
+    lists: [...lists].map(([name, items]) => ({ name, count: items.length, first: items.slice(0, LIST_SHOWN).map(({ info: _info, width: _w, height: _h, ...seen }) => seen) })).sort((a, b) => a.name.localeCompare(b.name)),
   };
 }
 
@@ -1684,6 +2263,107 @@ export async function routes(app: FastifyInstance): Promise<void> {
     const [job] = jobs.splice(at, 1);
     job!.done(undefined, typeof body.answer === 'string' ? body.answer.slice(0, 500) : null);
     return { ok: true };
+  });
+
+  /**
+   * "Show it on my PC" on a "Show a picture" box: its box put up, so it can be
+   * placed before there is anything to show in it. The shape is the picture's,
+   * so it is worked back to the box that takes it.
+   */
+  app.post('/api/blueprints/picture-box', QUIET, async (request, reply) => {
+    const body = (request.body ?? {}) as { name?: unknown; on?: unknown; opacity?: unknown };
+    const on = body.on === true;
+    try {
+      const name = pictureName(body.name, 'Show a picture');
+      if (name.includes('{')) throw new Error('This name is filled in as the blueprint runs, so there is no one box to place yet.');
+      const take = takenBy(list.flatMap((b) => b.graph.nodes), name);
+      const written = take?.type === 'picture-write';
+      const game = take?.fields.which === 'game' ? String(take.fields.game ?? '') : '';
+      // Not to look at anything: the box is placed by the main screen instead.
+      const look = (await getSettings()).noticeActivity;
+      const over = await agentDo(
+        {
+          do: 'picture-box',
+          name,
+          on,
+          opacity: Math.min(100, Math.max(10, Number(body.opacity) || 75)),
+          place: places.get(name),
+          ...(game && look ? { exes: [game] } : {}),
+          // One of words is shown as words, so the box is the shape it will be.
+          ...(written ? { write: { words: ['# Your words go here', ...Array.from({ length: 10 }, (_, i) => `Line ${i + 1} | and what goes beside it`)].join('\n'), ...writtenAs(take.fields, (key) => String(take.fields[key] ?? '')) } } : {}),
+          trim: take ? trimOf(take.fields) : { left: 0, right: 0, top: 0, bottom: 0 },
+        },
+        'show the box'
+      );
+      // Nobody's, but let go of with the rest when "Notice what I'm doing" goes off.
+      if (on && !pictureOf.has(name)) pictureOf.set(name, '');
+      return { ok: true, byGame: over === true };
+    } catch (error) {
+      return reply.code(409).send({ error: (error as Error).message });
+    }
+  });
+
+  /**
+   * "Draw it on my PC" under a box's "part of it": a sheet over the window it
+   * looks at, to drag out the part. Waits for the drawing, and answers with
+   * what to leave out, or `drawn: null` if it was given up. `stop` takes a
+   * sheet that is up away again.
+   */
+  app.post('/api/blueprints/draw-area', QUIET, async (request, reply) => {
+    const body = (request.body ?? {}) as { which?: unknown; game?: unknown; picture?: unknown; trim?: unknown; stop?: unknown };
+    try {
+      if (body.stop === true) {
+        await agentDo({ do: 'draw-stop' }, 'take the sheet away');
+        return { ok: true };
+      }
+      await mayLook();
+      const which = String(body.which ?? 'front');
+      const game = which === 'game' ? String(body.game ?? '').trim() : '';
+      if (which === 'game' && !game) throw new Error('Pick the game first, so the sheet goes over its window.');
+      const picture = which === 'picture' ? pictureName(body.picture, 'Read text') : undefined;
+      const given = (body.trim ?? {}) as Record<string, unknown>;
+      const trim = trimOf({ area: 'part', left: Number(given.left) || 0, right: Number(given.right) || 0, top: Number(given.top) || 0, bottom: Number(given.bottom) || 0 });
+      const answer = await agentDo({ do: 'draw-area', ...(picture ? { picture } : game ? { exes: [game] } : {}), trim }, 'put up a sheet to draw on');
+      const drawn = answer && typeof answer === 'object' ? (answer as { trim?: Record<string, unknown>; byWindow?: unknown }) : null;
+      if (!drawn?.trim) return { drawn: null };
+      const side = (key: string) => Math.round(Math.min(95, Math.max(0, Number(drawn.trim![key]) || 0)) * 10) / 10;
+      return { drawn: { trim: { left: side('left'), right: side('right'), top: side('top'), bottom: side('bottom') }, byWindow: drawn.byWindow === true } };
+    } catch (error) {
+      return reply.code(409).send({ error: (error as Error).message });
+    }
+  });
+
+  /** A picture's box was dragged somewhere. */
+  app.post('/api/blueprints/picture-place', QUIET, async (request, reply) => {
+    if (!agentSide(request)) return reply.code(403).send({ error: 'Only the agent says this.' });
+    const body = (request.body ?? {}) as { name?: unknown; place?: unknown };
+    const name = typeof body.name === 'string' ? body.name.trim().toLowerCase().slice(0, 40) : '';
+    const place = placeOf(body.place);
+    if (!name || !place) return reply.code(400).send({ error: 'Not a place for a box.' });
+    places.delete(name);
+    places.set(name, place);
+    writePlaces(places);
+    return { ok: true };
+  });
+
+  /** What a window said, or why it could not be read. Its own route, as an answer's is: the next ask may sit for twenty seconds. */
+  app.post('/api/blueprints/read', { ...QUIET, bodyLimit: 8 * 1024 * 1024 }, async (request, reply) => {
+    if (!agentSide(request)) return reply.code(403).send({ error: 'Only the agent says this.' });
+    const body = (request.body ?? {}) as { id?: unknown; items?: unknown; total?: unknown; now?: unknown; best?: unknown; alone?: unknown; error?: unknown };
+    agentSeenAt = Date.now();
+    const at = jobs.findIndex((j) => (j.task.do === 'read-text' || j.task.do === 'find-words' || j.task.do === 'draw-area') && j.id === body.id);
+    if (at === -1) return { ok: false };
+    const [job] = jobs.splice(at, 1);
+    job!.done(typeof body.error === 'string' && body.error ? body.error.slice(0, 300) : undefined, job!.task.do === 'find-words' ? { items: body.items, total: body.total, now: body.now, best: body.best, alone: body.alone } : job!.task.do === 'draw-area' ? (body as { drawn?: unknown }).drawn : body.items);
+    return { ok: true };
+  });
+
+  /** Forget a list, from the side column. */
+  app.delete('/api/blueprints/lists/:name', async (request, reply) => {
+    const name = String((request.params as { name: string }).name).trim().toLowerCase();
+    if (!lists.delete(name)) return reply.code(404).send({ error: 'There is no such list.' });
+    changes.emitChange(SCOPE);
+    return reply.code(204).send();
   });
 
   /** Forget a variable, from the side column. */
@@ -1764,6 +2444,17 @@ export async function routes(app: FastifyInstance): Promise<void> {
     if (body.up === true) hotkeyReleased(keys);
     else hotkeyPressed(keys, watched, typeof body.front === 'string' && body.front ? body.front.toLowerCase().slice(0, 260) : null);
     return { ok: true };
+  });
+
+  /** A button on a picture in a box was pressed. */
+  app.post('/api/blueprints/pressed', QUIET, async (request, reply) => {
+    if (!agentSide(request)) return reply.code(403).send({ error: 'Only the agent says this.' });
+    const body = (request.body ?? {}) as { name?: unknown; number?: unknown; button?: unknown; row?: unknown; right?: unknown };
+    const name = typeof body.name === 'string' ? body.name.trim().toLowerCase().slice(0, 40) : '';
+    const button = typeof body.button === 'string' ? body.button.trim().slice(0, 40) : '';
+    if (!name || !button || !Number.isInteger(body.number) || Number(body.number) < 1) return reply.code(400).send({ error: 'Not a button.' });
+    agentSeenAt = Date.now();
+    return { started: buttonPressed(name, Number(body.number), button, BUTTON_ROWS.find((row) => row === body.row) ?? 'first', body.right === true) };
   });
 
   /** Stop every run of this blueprint that is still going. */
@@ -1877,7 +2568,10 @@ export async function routes(app: FastifyInstance): Promise<void> {
       if (behaviour(graph) !== behaviour(bp.graph)) stopRuns(bp.id, 'Stopped: the blueprint was changed while it was going.');
       bp.graph = graph;
     }
-    if (!bp.enabled) stopRuns(bp.id, 'Stopped: the blueprint was switched off.');
+    if (!bp.enabled) {
+      stopRuns(bp.id, 'Stopped: the blueprint was switched off.');
+      forgetPictures(bp.id);
+    }
     bp.updatedAt = Date.now();
     try {
       save();
@@ -1906,6 +2600,7 @@ export async function routes(app: FastifyInstance): Promise<void> {
       return reply.code(409).send({ error: (error as Error).message });
     }
     stopRuns(id, 'Stopped: the blueprint was deleted.');
+    forgetPictures(id);
     bases.delete(id);
     // Its runs go with it: a log of a blueprint that is not there explains nothing.
     runs = runs.filter((r) => r.blueprint !== id);

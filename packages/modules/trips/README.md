@@ -11,7 +11,10 @@ and delivers like any other.
 | `server/live.ts` | Live flight status (AeroDataBox), and the one timeout that watches flights. |
 | `server/flights.ts`, `airports.ts`, `places.ts` | Flight times, airports, and finding places. |
 | `server/tasks.ts`, `rules.ts` | Turning a trip into tasks, and the rules for keeping them in step. |
-| `web/view.tsx`, `TripMap.tsx` | The screen and its map (Leaflet). |
+| `server/driving.ts`, `journeys.ts` | The rules for drives (stations along the way, parking, is it a home) and for comparing ways (time, cost, fares). |
+| `server/stops.ts` | A journey's shape: stops and flights into stretches, and the order their times run in. |
+| `server/roads.ts`, `plan.ts` | Asking the road router, Nominatim (`places.ts`) and Transitous, and turning the answers into options. |
+| `web/view.tsx`, `TripMap.tsx`, `Journeys.tsx`, `Flights.tsx` | The screen, its map (Leaflet), getting around, and a flight's card. |
 | `web/trips-api.ts` | Its client. `web/trips.css` has its styles. |
 
 `npm run trips-check -w @everything/server` proves the rules.

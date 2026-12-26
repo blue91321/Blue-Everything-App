@@ -20,7 +20,8 @@ import { useNow } from '@app/clock';
 import type { ChangeScope } from '@app/live';
 import { useButtonMenu } from '@app/ContextMenu';
 import { Canvas, type AgentState, type HabitChoice } from './Canvas';
-import { blueprints, type Blueprint, type BlueprintStatus, type Folder, type Graph, type Run } from './blueprints-api';
+import { blueprints, type Blueprint, type BlueprintStatus, type Folder, type Graph, type KeptList, type Run } from './blueprints-api';
+import { colorName } from './lists';
 import { BlueprintList } from './List';
 import { formatNumber } from './maths';
 import { chainsBack } from './loops';
@@ -293,6 +294,49 @@ export default function Blueprints({ focus, onFocused }: FeatureViewProps) {
               </ul>
             </div>
           )}
+          {data?.lists && data.lists.length > 0 && (
+            <div className="bp-variables">
+              <h3 className="meta">Lists</h3>
+              {data.lists.map((list) => (
+                <details key={list.name} className="bp-list-kept">
+                  <summary>
+                    <code>{list.name}</code>
+                    <span className="bp-variable-value">{list.count === 0 ? 'empty' : list.count}</span>
+                    <button
+                      type="button"
+                      className="bp-folder-act"
+                      onClick={(e) => {
+                        // Inside the summary, so a press would open it as well.
+                        e.preventDefault();
+                        void blueprints
+                          .forgetList(list.name)
+                          .then(state.reload)
+                          .catch((error: Error) => setProblem(error.message));
+                      }}
+                      aria-label={`Forget the list ${list.name}`}
+                      title="Forget it"
+                    >
+                      ✕
+                    </button>
+                  </summary>
+                  <ol>
+                    {list.first.map((item, i) => (
+                      <li key={i}>
+                        {item.color && <span className="bp-swatch" style={{ background: item.color }} title={`${item.color}, ${colorName(item.color)}${item.behind ? `, on ${item.behind}` : ''}`} />}
+                        <span className="bp-list-text">{item.text}</span>
+                        {item.x !== undefined && item.y !== undefined && (
+                          <span className="meta" title="How far across the window and how far down, in percent">
+                            {Math.round(item.x)}, {Math.round(item.y)}
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ol>
+                  {list.count > list.first.length && <p className="meta">and {list.count - list.first.length} more</p>}
+                </details>
+              ))}
+            </div>
+          )}
         </aside>
         <main className="bp-main">
           {current ? (
@@ -313,6 +357,7 @@ export default function Blueprints({ focus, onFocused }: FeatureViewProps) {
               reload={state.reload}
               folders={data?.folders ?? null}
               variables={data?.variables ?? {}}
+              lists={(data?.lists ?? NO_LISTS).map((l) => l.name)}
             />
           ) : (
             list.length > 0 && <p className="meta bp-pick">Pick a blueprint to open it.</p>
@@ -322,6 +367,8 @@ export default function Blueprints({ focus, onFocused }: FeatureViewProps) {
     </div>
   );
 }
+
+const NO_LISTS: KeptList[] = [];
 
 function Editor({
   blueprint,
@@ -335,6 +382,7 @@ function Editor({
   reload,
   folders,
   variables,
+  lists,
   others,
 }: {
   blueprint: Blueprint;
@@ -351,6 +399,8 @@ function Editor({
   /** The list's folders, for moving it from a box rather than a drag. Null from a server without them. */
   folders: Folder[] | null;
   variables: Record<string, number | string>;
+  /** The names of the lists there are, to pick from in a box. */
+  lists: string[];
 }) {
   const [draft, setDraft] = useState<Graph>(blueprint.graph);
   const unknownBoxes = draft.nodes.filter((n) => !specOf(n.type)).length;
@@ -509,8 +559,8 @@ function Editor({
    */
   /** A path to a file on this PC is asked about first, since it says where things are here. */
   const okToShare = () => {
-    const paths = draft.nodes.map((n) => String(n.fields.path ?? '')).filter((p) => /^[a-z]:[\\/]/i.test(p));
-    return !paths.length || confirm(`It plays a file from this PC (${paths[0]}), so what you share says where that is. Share it anyway?`);
+    const paths = draft.nodes.flatMap((n) => Object.values(n.fields).flatMap((v) => /(?:^|[\s"'(])((?:[a-z]:[\\/]|\\\\\w)[^\r\n]*)/i.exec(String(v))?.[1] ?? []));
+    return !paths.length || confirm(`It names a file on this PC (${paths[0]}), so what you share says where that is. Share it anyway?`);
   };
 
   const [copied, setCopied] = useState(false);
@@ -669,7 +719,7 @@ function Editor({
               ? `Disabled: ${status.why}, so nothing can start it and it uses nothing. It runs again by itself once that changes.`
               : status.state === 'idle'
                 ? `Idle: ${status.why}. Nothing is listened for until then.`
-                : `On: runs ${events.map((n) => `when ${lowerFirst(specOf(n.type)!.label)}${hotkeyLabel(n)}`).join(', or ')}.`}
+                : `On: runs ${whenItRuns(events)}.`}
         {lonely.size > 0 && ` ${lonely.size} box${lonely.size === 1 ? ' is' : 'es are'} not joined to a "When" box and will never run.`}
       </p>
       {problem && <p className="error">{problem}</p>}
@@ -698,6 +748,7 @@ function Editor({
         agent={agent}
         enabled={blueprint.enabled && !blueprint.stopped}
         variables={variables}
+        lists={lists}
         chains={chains}
         onForget={(name) => void blueprints.forgetVariable(name).then(reload)}
       />
@@ -715,6 +766,13 @@ const ACTS_ON_PC: Record<string, string> = {
   'launch-game': 'start games',
   media: 'press media keys',
   'play-music': 'play music',
+  'picture-take': 'take pictures of a window (kept in memory, and shown only on this PC)',
+  'read-text': 'read what a window says',
+  'find-words': 'read word lists on this PC',
+  'letters-keep': 'read word lists on this PC',
+  'letters-use': 'read word lists on this PC',
+  'words-match': 'read word lists on this PC',
+  'picture-write': 'write words over a window',
   'on-hotkey': 'listen for keys or mouse buttons',
   'on-voice': 'listen for phrases',
 };
@@ -745,6 +803,24 @@ function IncomingCard({ shared, onAdd, onCancel }: { shared: Shared; onAdd: () =
       </span>
     </div>
   );
+}
+
+/**
+ * Each kind of "When" box said once: "when I press a hotkey (alt+w; alt+d,
+ * while playing), or when I press a button in a box (17 of them)". It said
+ * every box, which for a blueprint with seventeen buttons was a paragraph.
+ */
+function whenItRuns(events: Graph['nodes']): string {
+  const kinds = new Map<string, Graph['nodes']>();
+  for (const n of events) kinds.set(n.type, [...(kinds.get(n.type) ?? []), n]);
+  return [...kinds.values()]
+    .map((boxes) => {
+      const said = `when ${lowerFirst(specOf(boxes[0]!.type)!.label)}`;
+      const keys = [...new Set(boxes.map((n) => hotkeyLabel(n).replace(/^ \((.*)\)$/, '$1')).filter(Boolean))];
+      if (keys.length) return `${said} (${keys.join('; ')}${boxes.length > keys.length ? `; and ${boxes.length - keys.length} more` : ''})`;
+      return boxes.length > 1 ? `${said} (${boxes.length} of them)` : said;
+    })
+    .join(', or ');
 }
 
 /** " (ctrl+alt+t)", or for a watched one " (mouse4, in a game)", after "when I press a hotkey". */

@@ -47,13 +47,8 @@ function SignInAnother({ local }: { local: boolean }) {
           )}
         </div>
         <div className="meta" style={{ marginTop: 12 }}>
-          <strong>Blue Everything Desktop</strong> is optional: the app works in a browser and on a phone without it. On a
-          Windows PC it adds popups over games, noticing when a match ends, and voice, which need it running in the
-          background there. Unzip it, open <code>Blue Everything Desktop.cmd</code>, and type the address above and a
-          code.
-        </div>
-        <div style={{ marginTop: 8 }}>
-          <DesktopDownload />
+          Blue Everything Desktop (Windows) and Blue Everything for Linux (experimental) sign in the same way. Each is offered on this
+          tab when opened on a machine that can run it and does not already have this version.
         </div>
         {problem && <p className="banner">{problem}</p>}
       </div>
@@ -85,6 +80,9 @@ export function DevicesTab({ session, onChanged }: { session: Session; onChanged
           {session.version && <div className="meta">Version {session.version}</div>}
         </div>
       </section>
+
+      {/* Only on a Windows or Linux machine that does not already run this version (`DesktopDownload`). */}
+      <DesktopDownload card />
 
       {/* First on this tab after "this device", because it is the first thing
           anybody wants: a way back into the app that is not the folder they

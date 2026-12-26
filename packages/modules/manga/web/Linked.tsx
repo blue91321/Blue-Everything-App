@@ -21,16 +21,20 @@ import { beside } from './chapter-nav';
 /** What Browse opens: a linked server's series, or a copy of one kept here. */
 export type LinkedTarget = { kind: 'peer'; peer: string; manga: string; title: string } | { kind: 'copy'; seriesId: string; title: string };
 
-/** The linked servers, asked once per visit to Browse. Empty on a friend's copy, whose links are the host's. */
-export function useLinkedPeers(): LinkedPeer[] {
-  const [peers, setPeers] = useState<LinkedPeer[]>([]);
+/**
+ * The linked servers, asked once per visit to Browse. Empty on a friend's
+ * copy, whose links are the host's. `loaded` says the answer is in, so a
+ * remembered "Browse from" naming one that is gone can fall back.
+ */
+export function useLinkedPeers(): { peers: LinkedPeer[]; loaded: boolean } {
+  const [state, setState] = useState<{ peers: LinkedPeer[]; loaded: boolean }>({ peers: [], loaded: false });
   useEffect(() => {
     manga.linked.peers().then(
-      (got) => setPeers(got.peers),
-      () => setPeers([])
+      (got) => setState({ peers: got.peers, loaded: true }),
+      () => setState({ peers: [], loaded: true })
     );
   }, []);
-  return peers;
+  return state;
 }
 
 const chaptersText = (n: number) => (n === 1 ? '1 chapter' : `${n} chapters`);

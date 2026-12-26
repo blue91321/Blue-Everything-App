@@ -1,8 +1,8 @@
-# The Windows agent (packages/agent)
+# The agent (packages/agent): Windows, and Linux
 
 Moved out of the root CLAUDE.md on 2026-11-27, word for word, so it loads only when working here. The rules that apply everywhere are in the root file; read them first.
 
-Popups and sounds, the tray icon, closing the window, and the games list the attention model reads.
+Popups and sounds, the tray icon, closing the window, the games list the attention model reads, and running on Linux.
 
 ### Popups and sounds
 
@@ -292,6 +292,27 @@ before any start, so the app was left stopped. npm goes through `Invoke-Npm`
 now, which lowers the preference for that call and leaves failure to
 `$LASTEXITCODE`. Reproduced both ways under `*>>` before trusting it.
 
+**A log in use stopped a restart before its first line (2026-12-24).** "I tried
+restarting but not sure if it restarted... the icon disappeared." `*>>` opens
+its file before the script runs and holds it until the script ends, and
+PowerShell refuses a second one on it. *Open* had been clicked ten seconds
+before and still had `tray.log` (it waits for the window, up to sixteen
+seconds), so Restart's PowerShell ended with "being used by another process",
+which only Windows' own event log recorded. Two things came of it:
+
+- **The command is `shared/src/launch.ts`**, used by the tray and by the
+  server's `launch-script.ts`, which had the same fault on `restart.log`. A log
+  in use is passed over for `tray-2.log`, then `tray-3.log`, then none. The
+  tray's paths go in the environment now, as the server's did.
+- **Still being here is how the tray knows it failed.** The icon was put back
+  only on cmd's exit code, and cmd hands PowerShell off and leaves with 0
+  whatever happens next. Both scripts end this process, so if it is alive 30s
+  later (`LEFT_BEHIND_MS`) the icon goes back.
+
+`npm run tray-check -w @everything/agent` proves both with a made-up script,
+never `restart.ps1`. To see what a script launched this way did, look in
+Event Viewer under PowerShell (Operational) when its log says nothing.
+
 The message pump is polled like the overlay's, at 250ms rather than 16ms — a
 tray click can afford a quarter of a second, and a menu nobody has opened should
 not cost 60Hz forever. The two pumps are safe together: `PeekMessageW` with a
@@ -506,3 +527,87 @@ on every poll would be the same waste in bandwidth. The agent fetches
 the reason the voice vocabulary already learned — swapping one game for another
 leaves the count identical.
 
+### Linux (2026-11-29)
+
+Asked for to use the app from a **Steam Frame** (SteamOS on an arm64
+Snapdragon; KDE in desktop mode, gamescope in game mode). The app itself needed
+nothing for that: it is the web page, over Tailscale. What needed work is the
+agent, so a game played on the headset holds reminders the way one on the PC
+does.
+
+**One seam, `sense.ts`**, imported by the attention model in place of
+`win32.ts`: the same questions, answered by `sense-windows.ts` (re-exports of
+`win32.ts` and `audio.ts`) or `sense-linux.ts`, and only the one for this
+machine is imported (top-level `await import`). The popup's drawing half is
+`display.ts` the same way (`overlay.ts` or `overlay-linux.ts`); `sound.ts`
+loads winmm only on Windows; `index.ts` imports the tray and `closing.ts` only
+there, and skips voice and blueprints with a line in the log. **`linux-check`
+imports the whole Linux path in a child Node that claims to be Linux and
+refuses `koffi` and `sherpa-onnx`**, so a static import of either anywhere on
+it fails a check rather than the Frame.
+
+What Linux answers, and what it cannot (`sense-linux.ts` says the same):
+
+- **Processes, from `/proc`.** A Proton game runs as `wine64-preloader`, but
+  Wine rewrites `argv[0]` to the Windows path, so `pathFromArgv0` turns
+  `Z:\home\…\Game.exe` into `/home/…/Game.exe` and the game has the name it
+  has on Windows: one row on the Games screen for both machines, and the Steam
+  address found from the manifests beside it as on Windows.
+- **No window in front.** Wayland gives no app the window list, so there is no
+  fullscreen discovery. **Games are found by where they are installed**
+  (`libraryGames`, `isLibraryGame`): anything running out of a Steam library's
+  `common` folder, except Proton, the Steam Linux Runtime, Steamworks Shared and
+  **SteamVR**, whose compositor runs whenever the headset is on and would read
+  as a game all day, and except crash handlers and Wine's helpers, which would
+  be second rows. Unticking one on the Games screen still wins
+  (`mayCountAsGame`). This is Linux only: on Windows the path switches on a
+  game the window found, and finding one by path alone would change Windows'
+  behaviour.
+- **Idle time, usually not.** GNOME's Mutter answers in ms. KDE's
+  `GetSessionIdleTime` answers 0 for ever under Wayland (KDE bug 449488), which
+  would read as somebody typing for ever, so it is not asked. Unknown is sent as
+  `idleUnknown: true` with `idleMs: 0`, and the server reads it as "here while
+  awake" (server: More than one agent).
+- **Do Not Disturb**: the notification spec's `Inhibited` property (KDE has
+  it), once a minute. **Sound**: `pactl list sink-inputs`, and only while idle
+  time is known, since all it decides is film or empty room.
+- Every outside question is a `gdbus` or `pactl` child in the background
+  (`probe`), the tick reading the last answer; three failures and it is never
+  asked again, so a KDE machine spawns one `gdbus` a minute and nothing else.
+  `steam` and `steamwebhelper` are launchers (`BUILTIN_LAUNCHERS`), so with
+  Steam open `/proc` is read every 10s, as Windows snapshots.
+
+**Popups are desktop notifications** (`overlay-linux.ts`, `gdbus` calling
+`Notify` with each argument its own argv entry, strings quoted in GVariant's
+text form, the body markup-escaped). Kept in the desktop's history: `hide`
+does not close one. No choices, no box to type in, no accent. **SteamOS's game
+mode and the headset have no notification service**, and a nudge handed to the
+Frame there would be marked delivered and shown nowhere. So the agent says on
+every heartbeat whether a popup would reach a screen (`popup.canShow`, sent as
+`cannotShow`; on Linux `GetServerInformation`, asked at most once a minute and
+kept asking, since game mode and the desktop take turns; no answer yet counts
+as no), and the server hands such a device nothing (server: More than one
+agent). Sounds go to `pw-play`, `paplay` or `aplay`, whichever is on the PATH.
+
+**It runs on plain Node, with no tsx.** tsx is esbuild, a binary per platform,
+and the Windows install that builds a release has only Windows'. Node 24 strips
+types itself; `scripts/ts-resolve.mjs` (`registerHooks`) adds the one thing it
+lacks, trying `x.ts` for an `./x.js` that is not there. Two TypeScript forms
+plain Node cannot strip, and **the agent's tsconfig now refuses both**
+(`erasableSyntaxOnly`, `verbatimModuleSyntax`): constructor parameter
+properties (`ServerClient` had two) and a type imported without `type`
+(`shared/src/vault.ts` had one). `@everything/shared` resolves through a
+symlink to `packages/shared`, outside `node_modules`, which is the only place
+Node will strip a file.
+
+`npm run doctor` says what this machine can see on either platform, and on
+Linux waits a moment for the background questions first. `npm run sign-in`
+(`cli/sign-in.ts`) is `desktop.ps1`'s code exchange in Node, used by the Linux
+script, and writes `agent.config.json` mode 0600.
+
+**Verified**: typecheck, `linux-check` (argv paths, which processes are games,
+the Steam lookup from a Linux path, and the import refusal), and the Windows
+agent unchanged (`doctor`). **Not verified**: anything on a real Linux machine.
+`/proc`, `gdbus`, the notification, `pw-play`, systemd and the Node download
+have run nowhere yet; the first `sh blue-everything.sh doctor` on the Frame is
+that test.

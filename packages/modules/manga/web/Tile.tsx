@@ -28,6 +28,7 @@ export function Tile({
   onRemove,
   libraries = [],
   onShelves,
+  note,
 }: {
   series: SeriesSummary;
   onOpen: () => void;
@@ -38,6 +39,11 @@ export function Tile({
   libraries?: Array<{ id: string; name: string }>;
   /** Set the whole set for this series. */
   onShelves?: (libraries: string[]) => void;
+  /**
+   * On Home: what its shelf is sorted by, in a few words on the cover, or null
+   * for nothing. Either way the chapter bar and the source are left off.
+   */
+  note?: string | null;
 }) {
   /*
    * The row's old buttons, on a right-click — the desktop affordance the
@@ -90,6 +96,7 @@ export function Tile({
         onContextMenu={menu.onContextMenu}
         aria-label={[
           s.title,
+          note,
           fresh ? `${catchUp} new chapter${catchUp === 1 ? '' : 's'}` : null,
           sourceHasNothing(s) ? 'the source has no chapters for this' : notAnswering(s) ? 'source not answering' : null,
           latest !== null && latest !== undefined ? `newest chapter ${chapterText(latest)}` : null,
@@ -103,7 +110,8 @@ export function Tile({
           <Cover path={s.coverPath} title={s.title} fill />
           {fresh && <span className="manga-lib-new">{catchUp > 1 ? `${catchUp} NEW` : 'NEW'}</span>}
           {/* Your rating, bottom right, where nothing else sits. */}
-          {typeof s.rating === 'number' && (
+          {note && <span className="manga-lib-note">{note}</span>}
+          {typeof s.rating === 'number' && !note && (
             <span className="manga-lib-rating" aria-label={`Rated ${s.rating} of 10`}>
               ★ {s.rating}
             </span>
@@ -124,6 +132,8 @@ export function Tile({
           )}
         </span>
         <span className="manga-lib-title">{s.title}</span>
+        {note === undefined && (
+          <>
         <span
           className={`manga-lib-bar${latest === null || latest === undefined ? ' unknown' : ''}${fresh ? ' new' : ''}`}
         >
@@ -132,6 +142,8 @@ export function Tile({
         <span className={`manga-lib-source${where ? '' : ' none'}`} title={local ? `New chapters from ${site}` : undefined}>
           {whereText}
         </span>
+          </>
+        )}
       </button>
       {menu.menu}
     </>

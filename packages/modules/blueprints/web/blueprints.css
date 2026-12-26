@@ -569,6 +569,39 @@
   color: var(--danger);
 }
 
+/* Folding a box to its head and ways out, on a board too big to see. */
+.bp-fold {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+}
+
+.bp-fold:hover {
+  color: var(--text);
+}
+
+.bp-folded {
+  display: block;
+  width: 100%;
+  padding: 6px 12px 8px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bp-folded:hover {
+  color: var(--text);
+}
+
 /* The pins: a way in on the left of the head, ways out on the right edge. */
 .bp-in,
 .bp-out {
@@ -767,6 +800,100 @@
 .bp-hint {
   font-size: 11px;
   color: var(--muted);
+}
+
+/* A field's hint is two lines until the field is used, so a box is not mostly hints; hovering shows it whole too. */
+.bp-field > .bp-hint {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.bp-field:focus-within > .bp-hint {
+  display: block;
+  -webkit-line-clamp: unset;
+}
+
+/* A label with the {words} button at its end. */
+.bp-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bp-words-button {
+  flex: none;
+  margin-left: auto;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  font-family: ui-monospace, Consolas, monospace;
+  line-height: 18px;
+}
+
+.bp-words-button:hover,
+.bp-words-button[aria-expanded='true'] {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+/* The words to put in, opened under the text rather than listed there for good. */
+.bp-words {
+  display: grid;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.bp-field .bp-words-find {
+  font-size: 12px;
+}
+
+.bp-words-list {
+  display: grid;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.bp-words-group {
+  display: grid;
+  gap: 3px;
+}
+
+.bp-words-title {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.bp-words-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.bp-words-chips button {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.bp-words-chips button:hover {
+  border-color: var(--accent);
 }
 
 .bp-hint.warn {
@@ -1637,6 +1764,41 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* A list, shut to its name and how many, opened to what is in it. */
+.bp-list-kept summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.bp-list-kept ol {
+  max-height: 260px;
+  margin: 2px 0 8px;
+  padding: 0 0 0 4px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.bp-list-kept p {
+  margin: 0 0 8px 4px;
+}
+
+.bp-swatch {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+}
+
+.bp-list-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* ▶ under a "Play a sound" box. */
 .bp-hear {
   align-self: flex-start;
@@ -2110,4 +2272,238 @@
 /* A graph keeps its height in a dialog taller than the screen: as a flex item it would be squeezed, and draw small in the middle. */
 .bp-tl > .bp-shape-graph {
   flex-shrink: 0;
+}
+
+/* "Part of it": the part drawn in a little window, and what it leaves out typed in one row. */
+.bp-area-frame {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-raised);
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.bp-area-box {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  /* Everything outside it dimmed: a shadow as big as the frame, clipped by it. */
+  box-shadow: 0 0 0 999px rgb(0 0 0 / 35%);
+  pointer-events: none;
+}
+
+.bp-area-sides {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.bp-area-sides label {
+  display: grid;
+  gap: 1px;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.bp-area-sides input {
+  padding-inline: 4px;
+  text-align: center;
+}
+
+.bp-area-pc {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* ---- Frames: labeled groups behind boxes ---- */
+
+.bp-frame {
+  position: absolute;
+  border: 2px solid color-mix(in srgb, var(--bp-frame, var(--muted)) 60%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bp-frame, var(--muted)) 8%, transparent);
+}
+
+.bp-frame.chosen {
+  border-color: var(--accent);
+}
+
+.bp-frame.found {
+  border-style: dashed;
+  border-color: var(--accent);
+}
+
+.bp-frame.found.current {
+  border-style: solid;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.bp-frame-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4em;
+  padding: 0 0.6em;
+  overflow: hidden;
+  font-weight: 650;
+  line-height: 1.2;
+  color: color-mix(in srgb, var(--bp-frame, var(--text)) 70%, var(--text));
+  white-space: nowrap;
+  cursor: grab;
+  user-select: none;
+}
+
+.bp-frame-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bp-frame-label.empty {
+  color: var(--muted);
+  font-weight: 400;
+  font-style: italic;
+}
+
+.bp-frame-name {
+  width: min(100%, 24em);
+  font: inherit;
+  padding: 0 0.3em;
+}
+
+.bp-frame-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 13px;
+}
+
+.bp-frame-swatch {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.bp-frame-swatch.on {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+
+.bp-frame-remove {
+  padding: 0 6px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.bp-frame-size {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 22px;
+  height: 22px;
+  border-bottom-right-radius: 10px;
+  background: linear-gradient(135deg, transparent 55%, color-mix(in srgb, var(--bp-frame, var(--muted)) 70%, transparent) 55%);
+  cursor: nwse-resize;
+}
+
+/* ---- Find a box ---- */
+
+.bp-find {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 18rem;
+  min-width: 0;
+}
+
+.bp-find input {
+  flex: 1 1 auto;
+  min-width: 5rem;
+  width: 100%;
+}
+
+.bp-find-count {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.bp-find-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 4;
+  width: max(100%, 20rem);
+  max-width: calc(100vw - 32px);
+  max-height: 320px;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.3);
+}
+
+.bp-find-list button {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.bp-find-list button:hover,
+.bp-find-list button.current {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.bp-find-list span {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bp-find-more {
+  padding: 6px 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.bp-node.found {
+  outline: 2px dashed var(--accent);
+  outline-offset: 3px;
+}
+
+.bp-node.found.current {
+  outline-style: solid;
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 35%, transparent), 0 4px 14px rgb(0 0 0 / 0.25);
+}
+
+.bp-find-list .bp-find-about {
+  opacity: 0.75;
+  font-style: italic;
 }

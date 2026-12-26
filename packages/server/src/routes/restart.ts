@@ -25,9 +25,38 @@
  * is running this line.
  */
 import { existsSync } from 'node:fs';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { isGuest } from '../config.js';
 import { launchScript } from '../launch-script.js';
 import { restartScript } from '../paths.js';
+
+/** When this process began. A different one is the only proof a restart happened. */
+const startedAt = Date.now();
+
+/**
+ * This PC, or any device signed in to your copy (2026-12-24), as managing
+ * people is (`instances.ts`). It was this PC only, which left somebody away from
+ * it opening its desktop over remote control to right-click a tray icon.
+ *
+ * It takes no path, parameter or code from the request: what it can do is what
+ * the tray's Restart does, and the worst of it is a minute away. Updating and
+ * switching packages stay this PC's. Never a friend's copy, whose restart
+ * would be the host's; nor a copy's key, a linked server's, or the browser
+ * extension's token, which are not a person at a screen.
+ */
+export function mayRestart(request: Pick<FastifyRequest, 'isLocal' | 'deviceId' | 'deviceKind'>, guest = isGuest): boolean {
+  if (guest) return false;
+  if (request.isLocal) return true;
+  return request.deviceId !== null && !['instance', 'peer', 'extension'].includes(request.deviceKind ?? 'instance');
+}
+
+/** Why it cannot be done here, or null. */
+function refusal(request: FastifyRequest): string | null {
+  if (!mayRestart(request)) return 'the app can only be restarted from its own PC or a device signed in to it';
+  if (process.platform !== 'win32') return 'restarting from the app is for Windows; restart it the way it was started';
+  if (!existsSync(restartScript)) return 'scripts/restart.ps1 is missing: use the tray icon instead';
+  return null;
+}
 
 export async function restartRoutes(app: FastifyInstance): Promise<void> {
   /**
@@ -38,19 +67,17 @@ export async function restartRoutes(app: FastifyInstance): Promise<void> {
    * with a reason instead of offering one that cannot work.
    */
   app.get('/api/restart', async (request) => ({
-    available: request.isLocal && existsSync(restartScript),
+    available: refusal(request) === null,
+    reason: refusal(request),
+    startedAt,
     local: request.isLocal,
     /** Named so the screen can tell you what to run if the script is missing. */
     script: request.isLocal ? restartScript : null,
   }));
 
   app.post('/api/restart', async (request, reply) => {
-    if (!request.isLocal) {
-      return reply.code(403).send({ error: 'the app can only be restarted from the PC running it' });
-    }
-    if (!existsSync(restartScript)) {
-      return reply.code(500).send({ error: 'scripts/restart.ps1 is missing — use the tray icon instead' });
-    }
+    const no = refusal(request);
+    if (no) return reply.code(mayRestart(request) ? 500 : 403).send({ error: no });
 
     /*
      * `cmd /c start /b`, and that form is not optional — it is the one arrangement
@@ -79,7 +106,7 @@ export async function restartRoutes(app: FastifyInstance): Promise<void> {
     // The recipe, and how the paths reach PowerShell, are `launch-script.ts`.
     launchScript(restartScript, {}, 'restart.log', (error) => app.log.error(error, 'restart failed to launch'));
 
-    app.log.info('restart requested from the app');
+    app.log.info(`restart requested from the app (${request.isLocal ? 'this PC' : `device ${request.deviceId}`})`);
 
     /*
      * Answered immediately. The restart takes a few seconds and this process is

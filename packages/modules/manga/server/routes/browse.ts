@@ -4,6 +4,8 @@
  * Registered by `routes` in `../index.ts`, in this order with the other groups.
  */
 import type { FastifyInstance } from 'fastify';
+import { peerById } from '@everything/server/module-api';
+import { LINK_ID } from '../peer-reading.js';
 import { PageFetchError, sharedPage } from '../page-fetch.js';
 import { compressCached, coverWidth, originalSizeHeader, qualityFrom } from '../compress.js';
 import { search, type Candidate } from '../mangadex.js';
@@ -99,8 +101,14 @@ export function browseRoutes(app: FastifyInstance): void {
       // Suwayomi source. It is where Browse opens until a source is chosen, and
       // where it falls back to when the chosen one is gone: the first source in
       // alphabetical order was a default nobody picked.
+      // A linked server's Local collection, `peer:<link>`, while that link stands (2026-11-29).
+      const picked = ctx.store.browseSource;
       const selected =
-        ctx.store.browseSource === 'kept' ? 'kept' : (sources.find((s) => s.id === ctx.store.browseSource)?.id ?? 'kept');
+        picked === 'kept'
+          ? 'kept'
+          : picked?.startsWith('peer:') && peerById(picked.slice(5))
+            ? picked
+            : (sources.find((s) => s.id === picked)?.id ?? 'kept');
       return { sources, selected, readLanguages: ctx.store.readLanguages, installed: all.length };
     } catch (error) {
       if (error instanceof SourceError) return reply.code(502).send({ error: error.message });
@@ -115,7 +123,9 @@ export function browseRoutes(app: FastifyInstance): void {
    */
   app.put('/api/manga/browse/source', async (request, reply) => {
     const body = request.body as { id?: unknown } | null;
-    if (typeof body?.id !== 'string' || !(SOURCE_ID.test(body.id) || body.id === 'kept')) {
+    const peer = typeof body?.id === 'string' && body.id.startsWith('peer:') ? body.id.slice(5) : null;
+    if (peer !== null && !(LINK_ID.test(peer) && peerById(peer))) return reply.code(404).send({ error: 'that server is no longer linked' });
+    if (typeof body?.id !== 'string' || !(SOURCE_ID.test(body.id) || body.id === 'kept' || peer !== null)) {
       return reply.code(400).send({ error: 'which source?' });
     }
     const store = read();

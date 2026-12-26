@@ -43,6 +43,24 @@ input[type='radio'] {
   cursor: pointer;
 }
 
+/* A dropdown in a row is as wide as its choices, not the row.
+
+   The same story as the tick box above, told again by a `<select>` (2026-11-29):
+   a trip's place row is name, kind, ↗, ✕, and the kind dropdown took the
+   `width: 100%` every field gets, so on an iPhone the name beside it was
+   squeezed to nothing and wrapped a letter a line ("N o b H i l l"). Width
+   alone is not the whole fix, since a flex item with a 100% basis wins the
+   row; `flex: 0 1 auto` lets it shrink before the text does. A dropdown that
+   should fill what is left says so with `grow`. */
+.row > select {
+  width: auto;
+  max-width: 100%;
+  flex: 0 1 auto;
+}
+.row > select.grow {
+  flex: 1;
+}
+
 input[type='checkbox']:disabled,
 input[type='radio']:disabled {
   cursor: default;

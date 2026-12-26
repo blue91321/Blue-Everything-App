@@ -12,6 +12,8 @@
  * - the chapter catalogue's counts, by source id and name (`catalogueForPeer`);
  * - ratings, by MangaUpdates id and name, only if chosen.
  *
+ * All of it without the series on a hidden shelf, unless chosen (`hidden.ts`).
+ *
  * Not the library, what is being read, history, or anything of a friend's copy
  * on this PC. A series copied here from another linked server is not offered
  * on, since it is theirs to share.
@@ -29,8 +31,10 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { changes, freshPeer, isGuest, linkedPeers, peerById, peerFetch, peerJson, sharesWith } from '@everything/server/module-api';
+import { keptBack } from '../hidden.js';
 import { read } from '../library.js';
-import { archivedPage, archivedPageList, copiedChapters, keptChapters, keptSeries, peerCopies, peerCopyId, startPeerCopy } from '../archive.js';
+import { ratedToShare } from '../shelves.js';
+import { archivedPage, archivedPageList, copiedChapters, keptChapters, keptByMangaId, keptSeries, peerCopies, peerCopyId, startPeerCopy } from '../archive.js';
 import { catalogueForPeer } from '../catalogue.js';
 import { nameKeys } from '../names.js';
 import { effectiveUrl } from '../sources.js';
@@ -52,13 +56,24 @@ const COVERS_KEPT = 300;
 export function peerMangaRoutes(app: FastifyInstance): void {
   /* ================================================================ what a linked server may read */
 
+  /** The kept series a linked server may know of: all but those on a hidden shelf (`hidden.ts`). */
+  const offered = () => {
+    const back = keptBack();
+    return keptSeries().filter((k) => !back.kept(k));
+  };
+  /** Whether the one asked for is among them. Not kept and not for them read the same from there. Asked for every page, so it lists nothing. */
+  const offers = (manga: string): boolean => {
+    const kept = keptByMangaId(manga);
+    return kept !== null && !keptBack().kept(kept);
+  };
+
   app.get('/api/peer/manga/collection', async (request, reply) => {
     if (!sharesWith(request, 'collection')) return refuse(reply, 403, 'this server does not share its Local collection with yours');
     const peer = sharesWith(request, 'collection')!;
     return {
       copy: peer.share.copy,
       // Who each was kept for is between the people on this PC, and stays here.
-      series: keptSeries().map((k) => ({ mangaId: k.mangaId, title: k.title, sourceName: k.sourceName, complete: k.complete })),
+      series: offered().map((k) => ({ mangaId: k.mangaId, title: k.title, sourceName: k.sourceName, complete: k.complete })),
     };
   });
 
@@ -66,7 +81,7 @@ export function peerMangaRoutes(app: FastifyInstance): void {
     if (!sharesWith(request, 'collection')) return refuse(reply, 403, 'this server does not share its Local collection with yours');
     const { manga } = request.query as { manga?: string };
     if (!manga || !SUWAYOMI_ID.test(manga)) return refuse(reply, 400, 'which series?');
-    const chapters = keptChapters(manga);
+    const chapters = offers(manga) ? keptChapters(manga) : null;
     if (!chapters) return refuse(reply, 404, 'not in the Local collection');
     const kept = keptSeries().find((k) => k.mangaId === manga);
     return { title: kept?.title ?? '', sourceName: kept?.sourceName ?? '', chapters };
@@ -85,7 +100,7 @@ export function peerMangaRoutes(app: FastifyInstance): void {
     if (no) return refuse(reply, 403, no);
     const { manga, chapter } = request.query as { manga?: string; chapter?: string };
     if (!manga || !SUWAYOMI_ID.test(manga) || !chapter || !SUWAYOMI_ID.test(chapter)) return refuse(reply, 400, 'which chapter?');
-    const pages = archivedPageList('', chapter, manga);
+    const pages = offers(manga) ? archivedPageList('', chapter, manga) : null;
     if (!pages) return refuse(reply, 404, 'not kept');
     return { pages };
   });
@@ -95,7 +110,7 @@ export function peerMangaRoutes(app: FastifyInstance): void {
     if (no) return refuse(reply, 403, no);
     const { manga, chapter, p } = request.query as { manga?: string; chapter?: string; p?: string };
     if (!manga || !SUWAYOMI_ID.test(manga) || !chapter || !SUWAYOMI_ID.test(chapter) || !p || !PAGE_PATH.test(p)) return refuse(reply, 400, 'not a page');
-    const saved = archivedPage('', p, manga, chapter);
+    const saved = offers(manga) ? archivedPage('', p, manga, chapter) : null;
     if (!saved) return refuse(reply, 404, 'not kept');
     return reply.header('content-type', saved.type).send(saved.body);
   });
@@ -104,7 +119,7 @@ export function peerMangaRoutes(app: FastifyInstance): void {
   app.get('/api/peer/manga/collection/cover', async (request, reply) => {
     if (!sharesWith(request, 'collection')) return refuse(reply, 403, 'this server does not share its Local collection with yours');
     const { manga } = request.query as { manga?: string };
-    if (!manga || !SUWAYOMI_ID.test(manga) || !keptSeries().some((k) => k.mangaId === manga)) return refuse(reply, 404, 'no such cover');
+    if (!manga || !SUWAYOMI_ID.test(manga) || !offers(manga)) return refuse(reply, 404, 'no such cover');
     const store = read();
     const url = effectiveUrl(store, DEFAULT_BASE_URL);
     if (!url || (store.manageSuwayomi && suwayomiProcess.state.state !== 'running')) return refuse(reply, 404, 'no cover just now');
@@ -125,12 +140,11 @@ export function peerMangaRoutes(app: FastifyInstance): void {
   /** Ratings by MangaUpdates id and every name a series goes by, since Suwayomi's ids are this install's own. */
   app.get('/api/peer/manga/ratings', async (request, reply) => {
     if (!sharesWith(request, 'ratings')) return refuse(reply, 403, 'this server does not share ratings with yours');
-    const ratings = read()
-      .series.filter((s) => s.rating !== undefined)
+    const ratings = ratedToShare(read())
       .map((s) => ({
         keys: [...nameKeys([s.title, s.source?.title, ...(s.altTitles ?? [])].filter((x): x is string => !!x))].slice(0, 10),
         muId: s.muId,
-        rating: s.rating!,
+        rating: s.rating,
       }));
     return { ratings };
   });

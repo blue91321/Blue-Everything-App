@@ -15,11 +15,16 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { dataDir, writeFileAtomic } from '@everything/server/module-api';
 import { cleanGraph, type Blueprint, type Step } from '../web/engine.js';
+import { placeOf, type Place } from '../web/pictures.js';
 
 export const STORE_FILE = join(dataDir, 'blueprints.json');
 export const RUNS_FILE = join(dataDir, 'blueprints-runs.json');
 /** "Set a variable"'s values, by name, so a count survives the app restarting. */
 export const VARIABLES_FILE = join(dataDir, 'blueprints-variables.json');
+
+/** Where each picture's box was left on the screen, by its name. Only where: the pictures are never here. */
+export const PLACES_FILE = join(dataDir, 'blueprints-places.json');
+const PLACES_KEPT = 50;
 
 /** How many runs are kept, across every blueprint. */
 export const RUNS_KEPT = 100;
@@ -143,6 +148,27 @@ export function readVariables(): Map<string, number | string> {
     console.warn('[blueprints]', (error as Error).message);
   }
   return out;
+}
+
+export function readPlaces(): Map<string, Place> {
+  const out = new Map<string, Place>();
+  try {
+    const parsed = readJson(PLACES_FILE) as { places?: Record<string, unknown> } | null;
+    for (const [name, raw] of Object.entries(parsed?.places ?? {})) {
+      const place = placeOf(raw);
+      if (place) out.set(name, place);
+    }
+  } catch (error) {
+    // Only where a box goes: it starts in its first place again.
+    console.warn('[blueprints]', (error as Error).message);
+  }
+  return out;
+}
+
+/** The last ones put somewhere, the oldest going first. */
+export function writePlaces(places: Map<string, Place>): void {
+  for (const name of [...places.keys()].slice(0, -PLACES_KEPT)) places.delete(name);
+  writeJson(PLACES_FILE, { places: Object.fromEntries(places) });
 }
 
 export function writeVariables(variables: Map<string, number | string>): void {

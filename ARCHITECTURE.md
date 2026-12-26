@@ -143,8 +143,10 @@ phone appears on the PC with no polling.
   `C:\Windows\System32`.
 - **The agent only observes**, except the blueprints package's agent half
   (`agent/keys.ts`, `agent/machine.ts`), which presses keys, opens sites, sends
-  media keys and starts games for blueprints, and so for voice commands. Keep
-  its guards.
+  media keys and starts games for blueprints, and so for voice commands, and
+  (`agent/pictures.ts`, `agent/reading.ts`) takes pictures of one window, kept
+  in memory only, and reads the text in one.
+  Keep its guards.
 - **Nothing personal is committed.** Run `npm run publish-check` before any push.
 
 ## Checking your work

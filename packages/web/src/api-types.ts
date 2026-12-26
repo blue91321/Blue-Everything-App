@@ -410,6 +410,8 @@ export interface Session {
   deviceKind: string | null;
   /** What the server is running. Absent on a server older than this field. */
   version?: string;
+  /** The versions this server has run, oldest first, each with when it started. Absent on an older server. */
+  versions?: { version: string; since: number }[];
   /**
    * Installed packages that draw something. Absent on a server that predates
    * them, which is read as "none" rather than as an error — the same treatment
@@ -450,6 +452,8 @@ export interface Onboarding {
   /** Absent from an older server. */
   preset?: 'manga' | 'everything' | 'custom';
   known?: string[] | null;
+  /** The Just Manga download, which was the choice already. Absent from an older server. */
+  justManga?: boolean;
 }
 
 export interface Person {
@@ -486,6 +490,8 @@ export interface PeerLink {
   theirs: { share: PeerShare; version: string | null; at: number } | null;
   problem: string | null;
   checkedAt: number | null;
+  /** When their server last asked this one anything: they can reach you. Absent from a server older than 0.6.6. */
+  seenAt?: number | null;
 }
 
 export interface PersonInvite {

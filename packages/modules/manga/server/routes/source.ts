@@ -10,13 +10,13 @@ import { read, write } from '../library.js';
 import { seriesSummary } from '../present.js';
 import { SourceError, effectiveUrl, profileChapters, judgePages, type PageSample } from '../sources.js';
 import { SuwayomiAdapter, DEFAULT_BASE_URL } from '../suwayomi.js';
-import { suwayomiProcess, findJars, suwayomiLogPath } from '../process.js';
-import { existsSync, readFileSync } from 'node:fs';
+import { suwayomiProcess, findJars, lastLines, suwayomiLogPath } from '../process.js';
+import { existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { extensionCheck, setupState, startSetup } from '../setup.js';
 import { retitleFromSource } from '../titles.js';
 import { namesFor } from '../names.js';
-import { chapterElsewhere, localOnly } from './shared.js';
+import { chapterElsewhere, localOnly, refillDeleted } from './shared.js';
 import { isArchived } from '../archive.js';
 
 export function sourceRoutes(app: FastifyInstance): void {
@@ -122,8 +122,7 @@ export function sourceRoutes(app: FastifyInstance): void {
   app.get('/api/manga/source/log', async () => {
     const path = suwayomiLogPath();
     if (!existsSync(path)) return { lines: [], path };
-    const lines = readFileSync(path, 'utf8').split(/\r?\n/);
-    return { lines: lines.slice(-80), path };
+    return { lines: lastLines(path, 80), path };
   });
 
   /** The whole log, in Notepad, on the PC. Local-only: it opens a window here. */
@@ -590,10 +589,13 @@ export function sourceRoutes(app: FastifyInstance): void {
       row.error = null;
       row.totalChapters = total;
       write(fresh);
+      refillDeleted(id);
       return seriesSummary(row);
     }
 
     write(store);
+    // A chapter deleted as the wrong one is fetched from this source now.
+    refillDeleted(id);
 
     return seriesSummary(series);
   });

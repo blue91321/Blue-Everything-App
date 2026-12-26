@@ -510,6 +510,60 @@ export const ALWAYS_SEARCHED = new Set(['all', 'localsourcelang']);
 export const DEFAULT_LANGUAGES = ['en'];
 
 /**
+ * The language a chapter says it is in, or null when it does not say.
+ *
+ * A source serving every language from one listing (`all`: MangaDex (ALL),
+ * which Suwayomi lists beside MangaDex's one-per-language sources) puts it at
+ * the front of the group's name: `[en] Manga Weebs`, `[pt-br] ELYON`. All
+ * 64,534 chapters of it stored here did (2026-12-13), 30% of them English.
+ * MangaDex's own codes are mapped to the extension codes the language chips
+ * use, where the two differ.
+ */
+export function chapterLanguage(chapter: { scanlator?: string | null }): string | null {
+  const tag = /^\[([a-z]{2,3}(?:-[a-z0-9]{2,8})?)\]/i.exec(chapter.scanlator ?? '');
+  if (!tag) return null;
+  const code = tag[1].toLowerCase();
+  return CHAPTER_LANGUAGE_ALIASES[code] ?? code;
+}
+
+const CHAPTER_LANGUAGE_ALIASES: Record<string, string> = { 'es-la': 'es-419', 'zh-hk': 'zh-hant' };
+
+/**
+ * Only the chapters in a language you read (2026-12-13). Asked for as "when
+ * grabbing from a multilingual site like MangaDex, grab chapters in the
+ * user's language, and only count those": a MangaDex (ALL) copy of a series
+ * counted every translation of every chapter, and offered them all. A chapter
+ * that does not say its language is kept, as is everything when no language
+ * is chosen. A language without a region takes every region of it (`pt`
+ * takes `pt-br`); one with a region takes only itself.
+ */
+export function inLanguages<T extends { scanlator?: string | null }>(
+  chapters: readonly T[],
+  languages: readonly string[] | null
+): T[] {
+  if (!languages || languages.length === 0) return [...chapters];
+  const wanted = new Set(languages.map((l) => l.toLowerCase()));
+  return chapters.filter((c) => {
+    const lang = chapterLanguage(c);
+    return lang === null || wanted.has(lang) || wanted.has(lang.split('-')[0]);
+  });
+}
+
+/**
+ * The languages you read, as the library last said, for the Suwayomi adapter
+ * to narrow chapter lists by. Kept here rather than read from the library on
+ * every list, since that is a parse of the whole library file; `library.ts`
+ * sets it on every read and write of the store.
+ */
+let chapterLanguages: readonly string[] = DEFAULT_LANGUAGES;
+export function rememberLanguages(languages: readonly string[]): void {
+  chapterLanguages = languages;
+}
+export function readLanguagesNow(): readonly string[] {
+  return chapterLanguages;
+}
+
+/**
  * Which installed sources a search should ask.
  *
  * ### Why this exists

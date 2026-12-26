@@ -8,7 +8,6 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, inArray } from 'drizzle-orm';
 import { db, nudges, devices, isGuest, nameFor } from '@everything/server/module-api';
 import { available as compressionAvailable, coverWidth, isQuality } from '../compress.js';
-import { chapterValue } from '../identity.js';
 import { search, fetchCover, MangaDexError } from '../mangadex.js';
 import { CREDIT } from '../mangaupdates.js';
 import {
@@ -20,23 +19,29 @@ import {
   findExisting,
   readPositions,
   writePosition,
+  cleanOrder,
   cleanReleaseScope,
-  inReleaseScope,
+  cleanShelfShow,
+  fillCase,
+  followShelves,
+  type MangaLibrary,
   type Series,
   isRating,
 } from '../library.js';
 import { seriesSummary, recentReleases, thumbPath } from '../present.js';
 import { sweepReleases, pollable } from '../releases.js';
-import { readableChapter } from '../sources.js';
+import { factsOf, inReleaseScope, rememberHostKept } from '../shelves.js';
+import { cleanHome } from '../../web/home-rows.js';
+import { askedAboutBy, cleanRules, shelfShows, wouldLoop } from '../../web/rules.js';
 import { findSourcesState, goneCount, startFindingSources, switchNow, unlinkedCount } from '../find-sources.js';
 import { searchOldHistory } from '../old-history.js';
 import { keptCover, sizedCover } from '../cover-cache.js';
 import { othersRatings, setShared } from '../shared-ratings.js';
 import { peerRatingsOf } from '../peer-catalogue.js';
 import { nameKeys } from '../names.js';
-import { keptMangaIds, stopArchive } from '../archive.js';
+import { stopArchive } from '../archive.js';
 import { TEST_A, TEST_B, isTestMangaId, setTestState, testState, type TestBMode } from '../test-source.js';
-import { COVER_CACHE, askHost, autoKeep, hostJson, hostKept, mangaIdFor } from './shared.js';
+import { COVER_CACHE, autoKeep, hostJson, hostKept, mangaIdFor, publishRatings, refillDeleted, republishRatings } from './shared.js';
 
 /** A glimpse's cover as the screen can fetch it: Suwayomi's through the proxy, anything else as it is. */
 function glimpseCover(url: string | null): string | null {
@@ -63,6 +68,7 @@ export function libraryRoutes(app: FastifyInstance): void {
     const { id } = request.params as { id: string };
     try {
       const outcome = await switchNow(id);
+      refillDeleted(id);
       const row = read().series.find((s) => s.id === id);
       return { outcome, series: row ? seriesSummary(row) : null };
     } catch (error) {
@@ -141,36 +147,15 @@ export function libraryRoutes(app: FastifyInstance): void {
   /** The library, already shaped for the screen. */
   app.get('/api/manga', async (request) => {
     const store = read();
-    const positions = readPositions();
     // Kept on the PC, for the library's "On this PC" filter: the host's own
     // archive, or on a guest copy the host's, which every copy shares.
-    const kept = isGuest ? await hostKept() : keptMangaIds();
+    if (isGuest) rememberHostKept(await hostKept());
+    const facts = new Map(store.series.map((s) => [s.id, factsOf(store, s)]));
+    const rows = store.series.map((s) => ({ ...s, ...facts.get(s.id)! }));
+    const now = Date.now();
     return {
       // Test A and Test B only to this PC (`test-source.ts`).
-      series: store.series.filter((s) => request.isLocal || !isTestMangaId(s.source?.mangaId)).map((s) => {
-        const place = positions[s.id] ?? null;
-        const shown = readableChapter(s.sourceChapter, s.latestChapter).chapter;
-        return {
-          ...seriesSummary(s),
-          position: place,
-          kept: s.source !== null && kept.has(s.source.mangaId),
-          /*
-           * What the library grid draws and sorts by: the newest chapter as a
-           * number (the red bar), the furthest you have finished (the NEW badge
-           * is a chapter past it), when a chapter last landed and when you last
-           * read — "updated" and "recently read" orders.
-           */
-          /*
-           * An import's own newest chapter stands in only while there is no
-           * source at all. Once linked, it is another site's numbering: Colorist
-           * read to 61 on topmanhua showed 63 and NEW over a source that has 49.
-           */
-          latestNumber: chapterValue(shown) ?? (s.source ? null : chapterValue(s.origin?.latest ?? null)),
-          readUpTo: s.readChapters.length > 0 ? Math.max(...s.readChapters) : null,
-          lastReleaseAt: Math.max(0, ...store.links.filter((l) => l.seriesId === s.id).map((l) => l.raisedAt)) || null,
-          lastReadAt: Math.max(0, place?.at ?? 0, ...s.readLog.map((r) => r.at)) || null,
-        };
-      }),
+      series: store.series.filter((s) => request.isLocal || !isTestMangaId(s.source?.mangaId)).map((s) => ({ ...seriesSummary(s), ...facts.get(s.id)! })),
       /** What landed lately, for the panel — see `recentReleases`. */
       recent: recentReleases(store),
       /** MangaUpdates asks to be credited for release data. The screen does it. */
@@ -191,6 +176,8 @@ export function libraryRoutes(app: FastifyInstance): void {
       maxReadAhead: MAX_READ_AHEAD,
       /** What the Dashboard card lists, and in what order — see `Store.shelfShow`. */
       shelfShow: store.shelfShow,
+      /** The card can show one shelf, so the screen can offer them. */
+      shelfPicks: true,
       shelfSort: store.shelfSort,
       shelfNewFirst: store.shelfNewFirst,
       shelfFavFirst: store.shelfFavFirst,
@@ -208,8 +195,14 @@ export function libraryRoutes(app: FastifyInstance): void {
       libraries: store.libraries.map((l) => ({
         ...l,
         hidden: l.hidden === true,
-        count: store.series.filter((x) => x.libraries?.includes(l.id)).length,
+        count: rows.filter((row) => shelfShows(row, l, store.libraries, now)).length,
       })),
+      /** This server keeps shelves with rules, so the screen can offer to make one. */
+      dynamicShelves: true,
+      /** And display cases, in an order of your own. */
+      displayCases: true,
+      /** The rows on Home; null is as it comes. */
+      home: store.home,
     };
   });
 
@@ -367,7 +360,7 @@ export function libraryRoutes(app: FastifyInstance): void {
     const store = read();
     store.releaseNudgesFor = cleanReleaseScope(body.scope, store.libraries);
     write(store);
-    const outside = new Set(store.series.filter((s) => !inReleaseScope(store.releaseNudgesFor, s)).map((s) => s.id));
+    const outside = new Set(store.series.filter((s) => !inReleaseScope(store.releaseNudgesFor, s, store)).map((s) => s.id));
     const waiting = store.links.filter((l) => outside.has(l.seriesId)).map((l) => l.nudgeId).filter((id): id is string => typeof id === 'string');
     if (waiting.length > 0) {
       await db.update(nudges).set({ state: 'expired' }).where(and(inArray(nudges.id, waiting), eq(nudges.state, 'pending')));
@@ -387,10 +380,9 @@ export function libraryRoutes(app: FastifyInstance): void {
     const store = read();
 
     if (body?.show !== undefined) {
-      if (body.show !== 'all' && body.show !== 'favourites') {
-        return reply.code(400).send({ error: "show must be 'all' or 'favourites'" });
-      }
-      store.shelfShow = body.show;
+      const show = cleanShelfShow(body.show, store.libraries);
+      if (!show) return reply.code(400).send({ error: 'show must be all, favourites or a shelf you have' });
+      store.shelfShow = show;
     }
     if (body?.newFirst !== undefined) {
       if (typeof body.newFirst !== 'boolean') return reply.code(400).send({ error: 'newFirst must be true or false' });
@@ -415,6 +407,19 @@ export function libraryRoutes(app: FastifyInstance): void {
       shelfNewFirst: store.shelfNewFirst,
       shelfFavFirst: store.shelfFavFirst,
     };
+  });
+
+  /**
+   * The rows on Home: the whole list, like every other arrangement here. One it
+   * cannot show, such as a shelf removed on another device meanwhile, is left out.
+   */
+  app.put('/api/manga/home', async (request, reply) => {
+    const store = read();
+    const rows = cleanHome((request.body as { rows?: unknown } | null)?.rows, store.libraries);
+    if (!rows) return reply.code(400).send({ error: 'rows must be a list' });
+    store.home = rows;
+    write(store);
+    return { home: rows };
   });
 
   /**
@@ -488,16 +493,20 @@ export function libraryRoutes(app: FastifyInstance): void {
   /**
    * Make a shelf.
    *
-   * The name is the whole of it. Nothing else is stored, because a library here
-   * is a label on a set of series rather than a thing with settings of its own —
-   * the moment one gains a sort or a filter it stops being a shelf and starts
-   * being a saved search, which is a different feature with different rules.
+   * With only a name it is a label on a set of series, put on by hand. With
+   * `rules` it is a saved filter that fills itself: a different thing with
+   * different rules (`web/rules.ts`), sharing a shelf's name, its place in the
+   * row, hiding and notifying. With `order` it is a display case, holding those
+   * series in that order. Which of the three it is never changes.
    */
   app.post('/api/manga/libraries', async (request, reply) => {
-    const body = request.body as { name?: unknown } | null;
+    const body = request.body as { name?: unknown; rules?: unknown; order?: unknown } | null;
     const name = typeof body?.name === 'string' ? body.name.trim() : '';
     if (!name) return reply.code(400).send({ error: 'give it a name' });
     if (name.length > 60) return reply.code(400).send({ error: 'that name is too long' });
+    const rules = body?.rules === undefined ? undefined : cleanRules(body.rules);
+    if (rules === null) return reply.code(400).send({ error: 'choose at least one filter for it first' });
+    if (rules && body?.order !== undefined) return reply.code(400).send({ error: 'a shelf fills itself or is arranged by hand, not both' });
 
     const store = read();
     // Case-insensitively, since two shelves called "Reading" and "reading" are
@@ -505,21 +514,27 @@ export function libraryRoutes(app: FastifyInstance): void {
     if (store.libraries.some((l) => l.name.toLowerCase() === name.toLowerCase())) {
       return reply.code(409).send({ error: 'you already have one called that' });
     }
-    const made = { id: randomUUID(), name };
+    const made: MangaLibrary = { id: randomUUID(), name, ...(rules ? { rules } : {}) };
+    if (body?.order !== undefined) {
+      const order = cleanOrder(body.order, store.series);
+      if (!order) return reply.code(400).send({ error: 'send order: a list of series ids' });
+      fillCase(made, order, store.series);
+    }
     store.libraries.push(made);
     write(store);
     return made;
   });
 
   /**
-   * Rename one, or hide it from *Everything*.
+   * Rename one, hide it from *Everything*, or change what a shelf that fills
+   * itself asks for.
    *
-   * Both on one route and both optional, because they are two fields of one
-   * shelf and a screen changing either nearly always wants the other left
+   * All on one route and all optional, because they are fields of one
+   * shelf and a screen changing one nearly always wants the others left
    * alone — which an optional field says better than two endpoints would.
    */
   app.patch('/api/manga/libraries/:id', async (request, reply) => {
-    const body = request.body as { name?: unknown; hidden?: unknown } | null;
+    const body = request.body as { name?: unknown; hidden?: unknown; rules?: unknown; order?: unknown } | null;
     const { id } = request.params as { id: string };
 
     const store = read();
@@ -543,7 +558,25 @@ export function libraryRoutes(app: FastifyInstance): void {
       else delete library.hidden;
     }
 
+    if (body?.rules !== undefined) {
+      if (!library.rules) return reply.code(400).send({ error: 'this shelf is filled by hand, so it takes no filters: make a new one under More → Shelves' });
+      const rules = cleanRules(body.rules);
+      if (!rules) return reply.code(400).send({ error: 'choose at least one filter for it first' });
+      if (wouldLoop(id, rules, store.libraries)) return reply.code(400).send({ error: 'one of those shelves already asks about this one, so neither could ever be worked out' });
+      library.rules = rules;
+    }
+
+    // The whole case at once, so putting in, taking out and moving are one kind of write.
+    if (body?.order !== undefined) {
+      if (!library.order) return reply.code(400).send({ error: 'only a display case has an order of its own: make one under More → Shelves' });
+      const order = cleanOrder(body.order, store.series);
+      if (!order) return reply.code(400).send({ error: 'send order: a list of series ids' });
+      fillCase(library, order, store.series);
+    }
+
     write(store);
+    // Hiding a shelf, or changing what a hidden one holds, changes which ratings friends may see.
+    void republishRatings();
     return library;
   });
 
@@ -559,7 +592,16 @@ export function libraryRoutes(app: FastifyInstance): void {
     const store = read();
     if (!store.libraries.some((l) => l.id === id)) return reply.code(404).send({ error: 'no such library' });
 
+    // Taking it out from under another shelf's rules would change what that one holds without a word.
+    const asking = askedAboutBy(id, store.libraries);
+    if (asking.length) {
+      return reply.code(409).send({ error: `${asking.map((l) => `“${l.name}”`).join(' and ')} ${asking.length === 1 ? 'uses' : 'use'} this shelf in ${asking.length === 1 ? 'its' : 'their'} filters. Take it out of there first.` });
+    }
+
     store.libraries = store.libraries.filter((l) => l.id !== id);
+    // The Dashboard card showed it: back to everything, rather than a card about a shelf that is gone.
+    if (store.shelfShow === `shelf:${id}`) store.shelfShow = 'all';
+    store.home = cleanHome(store.home, store.libraries);
     let cleared = 0;
     for (const series of store.series) {
       if (!series.libraries?.includes(id)) continue;
@@ -569,6 +611,7 @@ export function libraryRoutes(app: FastifyInstance): void {
       cleared += 1;
     }
     write(store);
+    void republishRatings();
     return { ok: true, seriesKept: cleared };
   });
 
@@ -591,12 +634,14 @@ export function libraryRoutes(app: FastifyInstance): void {
     if (!series) return reply.code(404).send({ error: 'no such series' });
 
     // Only ids that exist, and each once: an unknown id would sit there
-    // forever, since nothing else ever prunes this list.
-    const known = new Set(store.libraries.map((l) => l.id));
+    // forever, since nothing else ever prunes this list. Nor a shelf that fills itself.
+    const known = new Set(store.libraries.filter((l) => !l.rules).map((l) => l.id));
     const chosen = [...new Set(body.libraries as string[])].filter((l) => known.has(l));
     if (chosen.length > 0) series.libraries = chosen;
     else delete series.libraries;
+    followShelves(store.libraries, series);
     write(store);
+    void republishRatings();
     return { libraries: series.libraries ?? [] };
   });
 
@@ -622,6 +667,7 @@ export function libraryRoutes(app: FastifyInstance): void {
     if (body.on) series.favourite = true;
     else delete series.favourite;
     write(store);
+    void republishRatings();
     // A new favourite may be one to keep on the PC.
     if (body.on) void autoKeep();
     return { favourite: series.favourite === true };
@@ -683,7 +729,7 @@ export function libraryRoutes(app: FastifyInstance): void {
     if (body.rating === null) delete series.rating;
     else series.rating = body.rating;
     write(store);
-    if (store.shareRatingsWithCopies) void publishRatings();
+    void republishRatings();
     void autoKeep();
     return { rating: series.rating ?? null };
   });
@@ -721,6 +767,8 @@ export function libraryRoutes(app: FastifyInstance): void {
       autoKeepFavourites: store.autoKeepFavourites,
       autoKeepMinRating: store.autoKeepMinRating,
       shareRatingsWithCopies: store.shareRatingsWithCopies,
+      shareHiddenRatings: store.shareHiddenRatings,
+      shareHiddenCollection: store.shareHiddenCollection,
       // The host's to set: a friend's copy keeps nothing of its own.
       ...(isGuest ? {} : { archiveQuality: store.archiveQuality, compressionAvailable: await compressionAvailable() }),
     };
@@ -731,6 +779,8 @@ export function libraryRoutes(app: FastifyInstance): void {
       autoKeepFavourites?: unknown;
       autoKeepMinRating?: unknown;
       shareRatingsWithCopies?: unknown;
+      shareHiddenRatings?: unknown;
+      shareHiddenCollection?: unknown;
       archiveQuality?: unknown;
     };
     const store = read();
@@ -754,33 +804,28 @@ export function libraryRoutes(app: FastifyInstance): void {
       if (typeof body.shareRatingsWithCopies !== 'boolean') return reply.code(400).send({ error: 'shareRatingsWithCopies is true or false' });
       store.shareRatingsWithCopies = body.shareRatingsWithCopies;
     }
+    if (body.shareHiddenRatings !== undefined) {
+      if (typeof body.shareHiddenRatings !== 'boolean') return reply.code(400).send({ error: 'shareHiddenRatings is true or false' });
+      store.shareHiddenRatings = body.shareHiddenRatings;
+    }
+    if (body.shareHiddenCollection !== undefined) {
+      if (typeof body.shareHiddenCollection !== 'boolean') return reply.code(400).send({ error: 'shareHiddenCollection is true or false' });
+      store.shareHiddenCollection = body.shareHiddenCollection;
+    }
     write(store);
     // Turned on: hand them over. Turned off: take them back out.
     if (store.shareRatingsWithCopies !== sharingWas) void publishRatings();
+    else if (body.shareHiddenRatings !== undefined) void republishRatings();
     void autoKeep();
     return {
       autoKeepFavourites: store.autoKeepFavourites,
       autoKeepMinRating: store.autoKeepMinRating,
       shareRatingsWithCopies: store.shareRatingsWithCopies,
+      shareHiddenRatings: store.shareHiddenRatings,
+      shareHiddenCollection: store.shareHiddenCollection,
       ...(isGuest ? {} : { archiveQuality: store.archiveQuality, compressionAvailable: await compressionAvailable() }),
     };
   });
-
-  /**
-   * This copy's ratings, handed to the host's shared set, or taken out of it
-   * when sharing is off. The whole set each time, so nothing can drift.
-   */
-  async function publishRatings(): Promise<void> {
-    const store = read();
-    const ratings: Record<string, { rating: number; title: string }> = {};
-    if (store.shareRatingsWithCopies) {
-      for (const s of store.series) {
-        if (s.rating !== undefined && s.source) ratings[s.source.mangaId] = { rating: s.rating, title: s.title };
-      }
-    }
-    if (isGuest) await askHost('/api/manga/host/ratings', { ratings });
-    else setShared('you', ratings);
-  }
 
   /** Copies hand over their shared ratings, and read everyone else's. */
   app.post('/api/manga/host/ratings', async (request, reply) => {

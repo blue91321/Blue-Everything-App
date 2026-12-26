@@ -56,7 +56,7 @@
  * another.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, createWriteStream, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, createWriteStream, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { config, dataDir, isGuest, readHostKey } from '@everything/server/module-api';
 import { SuwayomiAdapter } from './suwayomi.js';
@@ -135,6 +135,38 @@ export function suwayomiLogPath(): string {
   const dir = join(dataDir, 'logs');
   mkdirSync(dir, { recursive: true });
   return join(dir, 'suwayomi.log');
+}
+
+/** Past this the log is put aside at the next start (`suwayomi.prev.log`), as the app's own is. It had reached 68MB. */
+export const LOG_KEEP_BYTES = 10 * 1024 * 1024;
+
+/** Puts a log that has grown past `limit` aside, keeping one. One still in use is left for next time. */
+export function rollLog(path: string, limit = LOG_KEEP_BYTES): boolean {
+  try {
+    if (!existsSync(path) || statSync(path).size <= limit) return false;
+    renameSync(path, path.replace(/\.log$/, '.prev.log'));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The last lines of a log, reading only its end: the whole of it was read, with the server waiting. */
+export function lastLines(path: string, count: number, bytes = 256 * 1024): string[] {
+  const size = statSync(path).size;
+  const from = Math.max(0, size - bytes);
+  const body = Buffer.alloc(size - from);
+  const file = openSync(path, 'r');
+  let got = 0;
+  try {
+    got = readSync(file, body, 0, body.length, from);
+  } finally {
+    closeSync(file);
+  }
+  const lines = body.subarray(0, got).toString('utf8').split(/\r?\n/);
+  // Started partway through a line.
+  if (from > 0) lines.shift();
+  return lines.slice(-count);
 }
 
 /**
@@ -411,6 +443,7 @@ class SuwayomiProcess {
     // Remembered so `stop()` can still find it if this process loses its handle
     // — which is what a force-killed restart does.
     this.lastPort = port;
+    rollLog(this.logPath());
     const log = createWriteStream(this.logPath(), { flags: 'a' });
     log.write(`\n--- starting ${new Date(begunAt).toISOString()} ${jarPath} (port ${port}) ---\n`);
 

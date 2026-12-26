@@ -12,6 +12,9 @@
  * press, a wheel or a key. Off with the reader's own *Drag the page to scroll*,
  * one setting for both.
  *
+ * A row of covers that goes sideways (`[data-drag-across]`, on Home) is dragged
+ * along when the drag starts out sideways, and the page is when it does not.
+ *
  * Its own: it scrolls the window, which is what these screens scroll, and a
  * native drag (a cover's picture, a link) is refused while it is armed, or the
  * browser would drag a ghost of the picture instead.
@@ -55,7 +58,7 @@ export function useDragScroll(root: RefObject<HTMLElement | null>, on: boolean):
   useEffect(() => {
     if (!on) return;
     const area = () => root.current?.parentElement ?? null;
-    let press: { id: number; x: number; y: number; lastY: number; dragging: boolean; samples: DragSample[] } | null = null;
+    let press: { id: number; x: number; y: number; lastX: number; lastY: number; dragging: boolean; across: Element | null; samples: DragSample[] } | null = null;
     let glide = 0;
     let glideTimer = 0;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -112,7 +115,7 @@ export function useDragScroll(root: RefObject<HTMLElement | null>, on: boolean):
       const box = area();
       if (!target || !box || !box.contains(target) || target.closest(NOT_HERE)) return;
       if (overText(event.clientX, event.clientY)) return;
-      press = { id: event.pointerId, x: event.clientX, y: event.clientY, lastY: event.clientY, dragging: false, samples: [] };
+      press = { id: event.pointerId, x: event.clientX, y: event.clientY, lastX: event.clientX, lastY: event.clientY, dragging: false, across: null, samples: [] };
       // Catching a slide is not also a click on whatever is under it.
       if (wasGliding) swallowClick();
     };
@@ -122,6 +125,9 @@ export function useDragScroll(root: RefObject<HTMLElement | null>, on: boolean):
       if (!press.dragging) {
         if (Math.hypot(event.clientX - press.x, event.clientY - press.y) < SLOP_PX) return;
         press.dragging = true;
+        if (Math.abs(event.clientX - press.x) > Math.abs(event.clientY - press.y) && event.target instanceof Element) {
+          press.across = event.target.closest('[data-drag-across]');
+        }
         document.body.classList.add('manga-drag-scrolling');
         // Held only once it is a drag: taken at the press it would eat every ordinary click.
         try {
@@ -132,6 +138,11 @@ export function useDragScroll(root: RefObject<HTMLElement | null>, on: boolean):
         window.getSelection()?.removeAllRanges();
       }
       event.preventDefault();
+      if (press.across) {
+        press.across.scrollLeft += press.lastX - event.clientX;
+        press.lastX = event.clientX;
+        return;
+      }
       // By the distance since the last move, not to a place worked out at the press: a cover loading above moves the page.
       window.scrollBy(0, press.lastY - event.clientY);
       press.lastY = event.clientY;

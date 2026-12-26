@@ -39,6 +39,9 @@ export const BUILTIN_LAUNCHERS: string[] = [
   'riotclientservices.exe',
   'steam.exe',
   'steamwebhelper.exe',
+  // Steam on Linux, where processes have no `.exe` (`sense-linux.ts`).
+  'steam',
+  'steamwebhelper',
   'epicgameslauncher.exe',
   'battle.net.exe',
   'ealauncher.exe',

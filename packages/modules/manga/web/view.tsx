@@ -35,10 +35,12 @@ import { SeriesDetail } from './SeriesDetail';
 import { Downloads } from './Downloads';
 import { useDownloadCount } from './offline-store';
 import { History } from './History';
+import { Home } from './Home';
 import { Icon } from './Icons';
 import { Library } from './Library';
 import { More } from './More';
 import { failing, needsSetup } from './SourceCard';
+import { HOME, keepShelf, openLibraryOn, storedShelf } from './shelf';
 import { flushQueue } from './sync-queue';
 import { resendRecent } from './reading-log';
 import { openAtLoad } from './open-chapter';
@@ -65,6 +67,8 @@ export default function MangaView({ search, focus, onFocused, local }: FeatureVi
   const [setupFocus, setSetupFocus] = useState(0);
   /** The same, for the Dashboard card's settings — see the effect below. */
   const [shelfFocus, setShelfFocus] = useState(0);
+  /** And for More → Shelves: the Library's +, or a display case to arrange there. */
+  const [shelvesAsk, setShelvesAsk] = useState<{ arrange: string | null } | null>(null);
   const goToSetup = () => {
     goTab('more');
     setSetupFocus((n) => n + 1);
@@ -93,13 +97,21 @@ export default function MangaView({ search, focus, onFocused, local }: FeatureVi
   const [comparing, setComparing] = useState<{ id: string; from: 'list' | 'chapters' } | null>(null);
   /** Which of the five. `useState`, like every other bit of navigation here. */
   const [tab, setTab] = useState<Tab>('library');
+  /** What the Library is on: Home, a shelf, or null for Everything. Here so back can return to Home from a shelf it opened. */
+  const [shelf, setShelf] = useState(storedShelf);
+  /** Bumped when Home opens another shelf. */
+  const [opened, setOpened] = useState(0);
+  const pickShelf = (id: string | null) => {
+    setShelf(id);
+    keepShelf(id);
+  };
 
   /**
    * Switch tabs, and leave a step behind so back comes back to this one.
    *
    * Android's back button used to jump straight out of the manga screen from
    * anywhere inside it — from Browse to the Dashboard in one press — because
-   * these five tabs are this package's own idea and the app's history knew
+   * these tabs are this package's own idea and the app's history knew
    * nothing about them.
    *
    * One step per change rather than one for "not on Library": going
@@ -115,6 +127,22 @@ export default function MangaView({ search, focus, onFocused, local }: FeatureVi
     const previous = tab;
     pushStep(() => setTab(previous));
     setTab(next);
+  };
+  /*
+   * Each asks once. More is mounted afresh every time it is opened, so one left
+   * standing sent every later visit back to the card it was about. Above the
+   * effect that answers the Dashboard card, so arriving that way is not undone.
+   */
+  useEffect(() => {
+    if (tab === 'more') return;
+    setSetupFocus(0);
+    setShelfFocus(0);
+    setShelvesAsk(null);
+  }, [tab]);
+  const goToShelves = (arrange: string | null) => {
+    goTab('more');
+    setShelvesAsk({ arrange });
+    window.scrollTo(0, 0);
   };
   /** A library series whose source page is open — Series details. */
   const [details, setDetails] = useState<string | null>(null);
@@ -171,9 +199,9 @@ export default function MangaView({ search, focus, onFocused, local }: FeatureVi
   }, [search, onFocused, library.data]);
 
   /*
-   * Something elsewhere asked for one thing on this screen — today only the
-   * Dashboard card's "Change what's here", which lands on More and brings its
-   * shelf settings into view.
+   * Something elsewhere asked for one thing on this screen — the Dashboard
+   * card's "Change this shelf", which lands on More and brings its shelf
+   * settings into view, or its "and 30 more", which is the Library.
    *
    * Cleared through `onFocused` at the end, like the search above: clearing it
    * changes `focus`, which re-runs this, and announcing it first would cancel
@@ -181,6 +209,12 @@ export default function MangaView({ search, focus, onFocused, local }: FeatureVi
    * screen and is written down there.
    */
   useEffect(() => {
+    if (focus === 'library') {
+      setTab('library');
+      setShelf(storedShelf());
+      onFocused?.();
+      return;
+    }
     if (focus !== 'shelf') return;
     goTab('more');
     setShelfFocus((n) => n + 1);
@@ -195,6 +229,14 @@ export default function MangaView({ search, focus, onFocused, local }: FeatureVi
     } catch (error) {
       setProblem(error instanceof Error ? error.message : 'could not remove it');
     }
+  }
+
+  /** Put a series on these shelves and no others. */
+  function putOn(series: SeriesSummary, ids: string[]) {
+    void manga.libraries
+      .set(series.id, ids)
+      .then(() => library.reload())
+      .catch((e: unknown) => setProblem(e instanceof Error ? e.message : 'could not save that'));
   }
 
   /** A cover tapped: its chapters, or — with nowhere to read it yet — the search for somewhere. */
@@ -496,6 +538,36 @@ export default function MangaView({ search, focus, onFocused, local }: FeatureVi
               )}
               {data && data.series.length > 0 && (
                 <Library
+                  // Its chips are read as it mounts, so one opened from Home starts afresh on what was asked for.
+                  key={opened}
+                  shelf={shelf}
+                  onShelf={pickShelf}
+                  home={
+                    <Home
+                      data={data}
+                      onOpen={(s, carryOn) => {
+                        if (carryOn) setContinuing(true);
+                        open(s);
+                      }}
+                      onDetails={showDetails}
+                      onCompare={(s) => setComparing({ id: s.id, from: 'list' })}
+                      onRemove={(s) => void remove(s)}
+                      onShelves={putOn}
+                      onChanged={() => library.reload()}
+                      onNewShelf={() => goToShelves(null)}
+                      onSeeAll={(show) => {
+                        if (show === 'recent') goTab('history');
+                        else {
+                          const id = show.startsWith('shelf:') ? show.slice('shelf:'.length) : null;
+                          openLibraryOn(id, show === 'new' ? 'new' : show === 'favourites' ? 'starred' : 'all');
+                          setShelf(id);
+                          setOpened((n) => n + 1);
+                          pushStep(() => pickShelf(HOME));
+                        }
+                        window.scrollTo(0, 0);
+                      }}
+                    />
+                  }
                   series={data.series}
                   filter={filter}
                   onFilter={setFilter}
@@ -504,12 +576,11 @@ export default function MangaView({ search, focus, onFocused, local }: FeatureVi
                   onCompare={(s) => setComparing({ id: s.id, from: 'list' })}
                   onRemove={(s) => void remove(s)}
                   libraries={data.libraries ?? []}
-                  onShelves={(s, ids) => {
-                    void manga.libraries
-                      .set(s.id, ids)
-                      .then(() => library.reload())
-                      .catch((e: unknown) => setProblem(e instanceof Error ? e.message : 'could not save that'));
-                  }}
+                  dynamicShelves={data.dynamicShelves === true}
+                  onChanged={() => library.reload()}
+                  onNewShelf={() => goToShelves(null)}
+                  onArrange={goToShelves}
+                  onShelves={putOn}
                 />
               )}
             </>
@@ -551,8 +622,19 @@ export default function MangaView({ search, focus, onFocused, local }: FeatureVi
               onExtensions={() => setManagingExtensions(true)}
               onOpenUi={() => setSuwayomiOpen(true)}
               onCompare={(s) => setComparing({ id: s.id, from: 'list' })}
+              onBrowsePeer={(id) => {
+                setBrowsePick({ source: `peer:${id}`, at: Date.now() });
+                goTab('browse');
+              }}
+              onOpen={open}
+              onOpenShelf={(id) => {
+                pickShelf(id);
+                goTab('library');
+                window.scrollTo(0, 0);
+              }}
               setupFocus={setupFocus}
               shelfFocus={shelfFocus}
+              shelvesAsk={shelvesAsk}
               setupFirst={Boolean(source.data && (needsSetup(source.data) || failing(source.data)))}
             />
           )}

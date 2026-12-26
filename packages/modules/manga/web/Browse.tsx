@@ -88,7 +88,7 @@ export function Browse({
   const [detail, setDetail] = useState<{ result: BrowseResult; others: BrowseResult[] } | null>(null);
   /** A linked server's series, or a copy of one, open: see `Linked.tsx`. */
   const [linked, setLinked] = useState<LinkedTarget | null>(null);
-  const peers = useLinkedPeers();
+  const { peers, loaded: peersLoaded } = useLinkedPeers();
   /*
    * Where the list was scrolled to, so Back lands on the cover you tapped rather
    * than the top of fifty. The page itself opens at the top: arriving halfway
@@ -115,9 +115,14 @@ export function Browse({
     manga.browse.get().then(setState, (e: unknown) => setProblem(e instanceof Error ? e.message : 'could not reach your sources'));
   }, []);
 
-  const keptSelected = state?.selected === KEPT;
-  /** A linked server's Local collection, chosen on this screen only: the server remembers its own sources, not these. */
-  const peerSelected = state?.selected?.startsWith('peer:') ? (peers.find((p) => `peer:${p.id}` === state.selected) ?? null) : null;
+  /**
+   * A linked server's Local collection, `peer:<link>`, remembered like a source
+   * (2026-11-29; it was this screen's only). One that no longer shares its
+   * collection, or a link that is gone, reads as the Local collection.
+   */
+  const peerSelected = state?.selected?.startsWith('peer:') ? (peers.find((p) => `peer:${p.id}` === state.selected && p.collection) ?? null) : null;
+  const peerWaiting = Boolean(state?.selected?.startsWith('peer:')) && !peersLoaded;
+  const keptSelected = state?.selected === KEPT || (Boolean(state?.selected?.startsWith('peer:')) && peersLoaded && !peerSelected);
   const source = keptSelected || peerSelected ? null : (state?.sources.find((s) => s.id === state?.selected) ?? null);
 
   // A source with no recent-releases list has no such tab; land on Popular.
@@ -127,7 +132,6 @@ export function Browse({
 
   async function choose(id: string) {
     setState((s) => (s ? { ...s, selected: id } : s));
-    if (id.startsWith('peer:')) return;
     try {
       await manga.browse.setSource(id);
     } catch {
@@ -164,7 +168,7 @@ export function Browse({
 
   // Opened on a source from Manage extensions: that source, on Popular, at the list.
   useEffect(() => {
-    if (!pick || !state || (pick.source !== KEPT && !state.sources.some((s) => s.id === pick.source))) return;
+    if (!pick || !state || (pick.source !== KEPT && !pick.source.startsWith('peer:') && !state.sources.some((s) => s.id === pick.source))) return;
     setDetail(null);
     setSub('popular');
     void choose(pick.source);
@@ -248,7 +252,7 @@ export function Browse({
         <label className="meta" htmlFor="manga-browse-source">
           Browse from
         </label>
-        <select id="manga-browse-source" value={state.selected ?? ''} onChange={(e) => void choose(e.target.value)}>
+        <select id="manga-browse-source" value={keptSelected ? KEPT : (state.selected ?? '')} onChange={(e) => void choose(e.target.value)}>
           <option value={KEPT}>Local collection</option>
           {peers.some((p) => p.collection) && (
             <optgroup label="Linked servers">
@@ -302,6 +306,7 @@ export function Browse({
         </>
       )}
       {peerSelected && sub !== 'search' && <PeerCollection peer={peerSelected} onOpen={openLinked} />}
+      {peerWaiting && sub !== 'search' && <p className="empty">Asking which servers are linked…</p>}
       {source && sub !== 'search' && (
         <SourceList
           key={`${source.id}:${sub}:${hide.join('|')}:${wanted.tags.join('|')}:${wanted.any}`}

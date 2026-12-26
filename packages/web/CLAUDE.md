@@ -349,6 +349,11 @@ The list grows — every feature adds a tab above it — and a Settings entry
 drifting down the middle of things you use daily is how it becomes hard to find.
 One `margin-top: auto`, since the nav is already a flex column.
 
+**The list scrolls when it does not fit** (2026-12-23). It had no scroll of its
+own, so on a short window or a phone held sideways Settings ran off the bottom
+with no way to reach it. The heading, *Edit screens* and the foot stay put, and
+there is no scrollbar, as asked (`.drawer nav` in `shell.css`).
+
 **Settings has tabs**: *General*, *Notifications*, *Devices*, *Packages*. One
 long scroll was fine when the screen was a theme picker and a quiet-hours
 switch; it is now appearance, reminders, push, sound, four kinds of device and
@@ -469,7 +474,8 @@ between screens while editing.
 **Moving** goes through `reorder.ts`, lifted out of `OrderedPicker` so Settings,
 the Dashboard and Home share one drag: pointer events on a grip, the order held
 as a draft until the save comes back, nothing written for a drag that ends
-where it began. It finds the drop place from the items' boxes, nearest when the
+where it began. Held near the top or bottom
+of the screen it scrolls the page (2026-12-22). It finds the drop place from the items' boxes, nearest when the
 pointer is between them, which is what makes a grid (Home) work as well as a
 list. The Dashboard writes the same `dashboardBlocks` and `dashboardPanels` the
 Settings pickers do, and Home the same per-device `homeList`, so the two ways
@@ -622,7 +628,10 @@ every release. The person reads the report where it opens and sends it there.
 record of what somebody read, and today's was 2MB. A bug report includes
 instead, ticked by default (unticked for the other two): the version, which
 kind of server, the device and screen size, the browser, the screen opened
-from (`noteScreen`, set as `App` draws), online or not, the packages on, and
+from (`noteScreen`, set as `App` draws), online or not, the packages on,
+**the versions the server has run and the day each started** (`Updates:`,
+from `session.versions`, `server/src/version-history.ts`; added 2026-12-05
+after a report said only "since I updated"), and
 **the last errors this device saw** (`recent-errors.ts`): requests answered
 with an error or timing out (from `send` in `api.ts`, so packages' requests
 too) and anything thrown or rejected that nobody caught. Twenty at most, three
@@ -818,6 +827,20 @@ cautionary tale and it is quoted at the top of that file.
 threshold, because a menu that moves with you reads as a drawer and one that
 jumps reads as a bug. Two things there are load-bearing:
 
+**Pinched in, nothing moves the page but the fingers on it** (`zoom.ts`,
+2026-12-25). Reported from the phone as zooming in pulling to the left "as if
+the page is refreshing". Two causes: this swipe took a finger moving about a
+zoomed page, or the second finger of a pinch, for one opening the menu; and
+`window.scrollTo(0, y)` names 0 for side to side, which on an iPhone moves the
+zoomed view to its left edge. The manga reader's pages mode called that on
+every touch (`stopTurning`, through `dragStart`). Use `scrollToY` in anything
+that can run while somebody is looking at a page, and ask `isZoomed` before
+moving it unasked. With the swipe out of the way, Chrome and Edge took the same
+drag for a swipe back and left the screen, so that is off while zoomed
+(`watchZoom`). Checked in headless Edge with two touch points, counting the
+calls, since Chrome's `scrollTo` does not move the zoomed view: **the iPhone
+itself was not tested**.
+
 - **Axis locking.** Nothing is `preventDefault`ed until the drag is known to be
   horizontal. A vertical drag that happens to start near the left edge is
   someone scrolling the list, and stealing it would make the app feel broken.
@@ -832,6 +855,19 @@ framework — measured, when one helper was imported for a warning string. That 
 why `api.ts` redeclares its row types by hand, and why the odd piece of display
 copy is duplicated rather than shared. Anything with consequences stays in
 `shared`, where it is under test, and the server enforces it.
+
+**Sent compressed** (2026-12-05): `scripts/precompress.mjs` runs after
+`vite build` and writes a `.br` and a `.gz` beside every script, stylesheet
+and page over 1KB, with Node's own zlib, and `@fastify/static` sends the one
+the browser accepts (`preCompressed: true` in `server/src/app.ts`). Until then
+everything went as it was: 488KB for the main script (127KB as brotli), about
+2MB in all (517KB). A friend's Android phone took about 95 seconds to open
+after updating to 0.6.5 and froze on changing tabs meanwhile, while the PC was
+fast: an update renames every file, so the phone fetched them all again over
+Tailscale, and a screen opened then waited behind them. Measured here with
+curl: each file decodes byte for byte, a missing one is still a 404, and the
+source maps are left uncompressed, since only devtools asks for them. Not yet
+confirmed on his phone.
 
 Served by Fastify from the same origin as the API, so there's no CORS, no
 configured API host, and one URL for both the app and its data. Auth is the same
@@ -1102,6 +1138,20 @@ Three changes, one per layer that got it wrong:
   another road. Its cache is `v2`, so the v1 copy holding HTML under a script's
   name is deleted on activation.
 
+**Coming back to an app left open across an update reloads it first**
+(`reloadOnResumeAfterUpdate`, 2026-12-05). A friend's Android phone after
+0.6.5: long loading and freezing on every tab change, gone once the app was
+closed fully. An installed app in the background is kept in memory as it was,
+so returning to it is the old build, and each screen not yet opened is a file
+the server no longer has; the preload reload above happens once a minute, so
+tabs were a reload or a failure each. Whether that was the cause is not
+proven (the files being sent uncompressed is the likelier one, see **Sent
+compressed**), but the gap was real. On becoming visible the page fetches `/` (`no-store`) and
+compares the main script it names with its own; a different one reloads,
+under the same once-a-minute record. One small request per return, nothing
+while hidden or offline. Verified in the pane with `visibilityState` faked:
+the same build did nothing, a page naming another script reloaded once.
+
 ### When the server is not running, the window is still there
 
 The service worker caches the shell, so stopping the server leaves the app
@@ -1246,4 +1296,40 @@ look stale, not broken.
 **Off by default.** It is the only feature that holds a microphone open, so it
 is something you switched on, not something you find already running. Turning
 it off in Settings releases the device immediately.
+
+### A row never squeezes its words (2026-11-29)
+
+Reported from an iPhone as a trip's places reading "N o b H i l l F o o d s"
+down the card. The row was name, kind, ↗, ✕; the kind `<select>` took the
+`width: 100%` every field gets, a flex item with a 100% basis wins the row,
+the name's button (`.grow`, `min-width: 0`) went to 0px, and buttons break
+words anywhere (`overflow-wrap: anywhere`), so it wrapped a letter a line.
+The same thing a checkbox did earlier (`controls.css` tells it). One Settings
+dropdown already carried an inline `width: auto` from somebody meeting it
+before, a fix that protected one screen.
+
+Fixed where it starts, twice over:
+
+- **`.row > select`** is `width: auto; flex: 0 1 auto` (`controls.css`): as
+  wide as its choices, shrinking before the text does. `select.grow` fills.
+- **`.row > .grow`** has `min-width: min(6rem, 100%)` (`content.css`): a
+  growing column keeps a few words whatever sits beside it, so the next field
+  nobody thought of cannot take it to nothing. Long names still truncate.
+
+**The sweep that finds it**, run in the pane at 375×812 after any change to a
+row (define it, then call it on each screen): it lists text boxes narrower
+than 48px and taller than two and a half lines.
+
+```js
+window.squeezed = () => [...document.querySelectorAll('body *')].filter(e => {
+  const r = e.getBoundingClientRect();
+  if (r.height === 0 || e.closest('[hidden],.leaflet-container')) return false;
+  if (e.textContent.trim().length < 4 || e.children.length > 3) return false;
+  return r.width < 48 && r.height > (parseFloat(getComputedStyle(e).lineHeight) || 22) * 2.5;
+}).map(e => `${e.tagName}.${e.className} "${e.textContent.trim().slice(0, 24)}"`);
+```
+
+Run after the fix over every screen and the four Settings tabs, with
+`location.hash = '#/<screen>'`: nothing squeezed and no sideways scroll on
+any; the place row went from name 0px / dropdown 239px to 159px / 80px.
 

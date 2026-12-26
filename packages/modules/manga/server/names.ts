@@ -134,5 +134,8 @@ export async function namesFor(title: string, known: ReadonlyArray<string | null
   return uniqueNames([...own, ...found]);
 }
 
+/** The names already looked up for a title, asking nobody. */
+export const namesOnRecord = (title: string): string[] => load()[titleKey(title)]?.names ?? [];
+
 /** The `titleKey`s of every name, for "is this result the same series". */
 export const nameKeys = (names: readonly string[]): Set<string> => new Set(names.map(titleKey).filter(Boolean));

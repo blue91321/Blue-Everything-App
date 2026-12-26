@@ -33,7 +33,8 @@ export const attentionReportSchema = z.object({
   state: attentionStateSchema,
   reason: z.string().max(300),
   exe: z.string().max(260).nullish(),
-  title: z.string().max(500).nullish(),
+  // Cut, not refused: a browser tab's title can be any length, and refusing it lost the whole report.
+  title: z.string().transform((t) => t.slice(0, 500)).nullish(),
   idleMs: z.number().int().nonnegative().default(0),
   liveGames: z.array(z.string().max(260)).default([]),
   /**
@@ -62,6 +63,20 @@ export const attentionReportSchema = z.object({
   windowsDnd: z.boolean().default(false),
   /** Something has played sound recently — a video, a stream, a call. */
   audioPlaying: z.boolean().default(false),
+  /**
+   * The machine could not measure idle time, so `idleMs` is 0 by default and
+   * not because somebody is typing (most Linux desktops, SteamOS among them).
+   * Sent only when true; the server then treats the device as one you are at
+   * for as long as it is awake and reporting, and never as proof you left.
+   */
+  idleUnknown: z.boolean().optional(),
+  /**
+   * Nothing shown on this device would reach a screen just now: SteamOS's game
+   * mode has no notification service, and a session with no desktop has no
+   * window. Sent only when true; the server then gives nudges to a device that
+   * can show them, or the phone, and never to this one.
+   */
+  cannotShow: z.boolean().optional(),
   /** Present only on the poll where a transition actually happened. */
   stoppingPoint: z
     .object({ quality: stoppingQualitySchema, reason: z.string().max(300) })

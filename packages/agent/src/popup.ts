@@ -28,15 +28,8 @@
  * whatever had been typed; something shown while you are typing waits until
  * you have sent it. Questions asked together are asked one after another.
  */
-import {
-  createOverlay,
-  forgetAvatar,
-  type Avatar,
-  type Overlay,
-  type OverlayContent,
-  type OverlayLine,
-  type OverlayPlacement,
-} from './overlay.js';
+import { createOverlay, forgetAvatar } from './display.js';
+import type { Avatar, Overlay, OverlayContent, OverlayLine, OverlayPlacement } from './overlay.js';
 import { playSound, type SoundName } from './sound.js';
 
 /** How long a result stays up. Long enough to read, short enough not to nag. */
@@ -275,6 +268,17 @@ function clearHideTimer(): void {
 
 export function visible(): boolean {
   return overlay?.visible ?? false;
+}
+
+/**
+ * Would a popup shown now reach a screen? Reported on every heartbeat
+ * (`cannotShow`), so the server hands nudges to a device that can show them
+ * and not to one that would swallow them: SteamOS's game mode has no
+ * notification service, and a Windows session with no desktop has no window.
+ */
+export function canShow(): boolean {
+  const drawn = ui();
+  return drawn !== null && (drawn.available?.() ?? true);
 }
 
 /** What is on screen now, so `say` can add to it rather than replace it. */

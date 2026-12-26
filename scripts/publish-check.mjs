@@ -76,7 +76,11 @@ for (const path of MUST_BE_IGNORED) {
 /* 2. Nothing sensitive already tracked                                */
 /* ------------------------------------------------------------------ */
 
-const tracked = git(['ls-files']).split('\n').filter(Boolean);
+// New files too, unless ignored: they go in with the next `git add -A`, and a
+// check run before that commit read none of the 42 there were (2026-12-22).
+const committed = git(['ls-files']).split('\n').filter(Boolean);
+const added = git(['ls-files', '--others', '--exclude-standard']).split('\n').filter(Boolean);
+const tracked = [...new Set([...committed, ...added])];
 
 const FORBIDDEN_TRACKED = [
   [/(^|\/)data\//, 'the personal database lives here'],

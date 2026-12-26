@@ -42,10 +42,13 @@ import { join } from 'node:path';
 import { changes, dataDir, getSettings, isGuest, raiseNudge, writeFileAtomic } from '@everything/server/module-api';
 import { resolvePush } from '@everything/shared';
 import { hearNotes, type ListedSource } from './catalogue-notes.js';
-import { isPutAway, read, type Series } from './library.js';
+import { keptBack } from './hidden.js';
+import { read, type Series } from './library.js';
+import { paceOf } from './pace.js';
+import { isPutAway, provideUploads } from './shelves.js';
 import { nameKeys, namesFor, searchQueries } from './names.js';
 import { suwayomiProcess } from './process.js';
-import { effectiveUrl, profileChapters, SourceError, sourcesToSearch, type SourceChapter, type SourceMatch } from './sources.js';
+import { effectiveUrl, profileChapters, readLanguagesNow, SourceError, sourcesToSearch, type SourceChapter, type SourceMatch } from './sources.js';
 import { DEFAULT_BASE_URL, SuwayomiAdapter } from './suwayomi.js';
 import { testSources } from './test-source.js';
 import { titleKey } from './titles.js';
@@ -85,6 +88,10 @@ interface Counted {
   p: CopyProfile;
   /** When it was counted. */
   at: number;
+  /** Days between its recent releases (`pace.ts`), null when too few are dated. Absent on a count from before 2026-12-22, which `fillPace` fills in. */
+  gap?: number | null;
+  /** Its usual weekdays, 0 for Sunday. */
+  days?: number[];
 }
 
 export interface SourceState {
@@ -118,6 +125,8 @@ interface Index {
   seededAt: number | null;
   /** When the last "more chapters elsewhere" nudge was raised, so there is at most one a day (`tellAhead`). */
   nudgedAt?: number;
+  /** The languages the counts of every-language sources were taken in (`recountEveryLanguage`). */
+  countedIn?: string;
 }
 
 export interface CatalogueSettings {
@@ -171,7 +180,11 @@ function parse<T>(file: string): T | null {
 }
 
 function load(): Index {
-  if (index) return index;
+  if (index) {
+    // Languages changed since: `readLanguagesNow` is what the library last said, with no file read.
+    recountEveryLanguage(index, readLanguagesNow());
+    return index;
+  }
   const raw = existsSync(INDEX()) ? parse<Partial<Index>>(INDEX()) : null;
   index = { ...EMPTY(), ...(raw ?? {}), settings: { ...EMPTY().settings, ...(raw?.settings ?? {}) } };
   if (existsSync(DIR())) {
@@ -182,7 +195,25 @@ function load(): Index {
       if (data?.titles) adopt(m[1]!, { titles: data.titles, found: data.found ?? [], seen: data.seen ?? [] });
     }
   }
+  recountEveryLanguage(index, read().readLanguages);
   return index;
+}
+
+/**
+ * A source serving every language (MangaDex (ALL)) is counted in the
+ * languages you read only (`inLanguages`, 2026-12-13), so a count of one taken
+ * before, or in other languages, is let go of and taken again: it counted
+ * every translation, and was trusted for a week.
+ */
+function recountEveryLanguage(idx: Index, reading: readonly string[]): void {
+  const languages = [...reading].map((l) => l.toLowerCase()).sort().join(',');
+  if (idx.countedIn === languages) return;
+  for (const id of Object.keys(idx.counts)) {
+    const source = owner.get(id);
+    if (source && idx.sources[source]?.lang === 'all') delete idx.counts[id];
+  }
+  idx.countedIn = languages;
+  touched('index');
 }
 
 function adopt(sourceId: string, data: SourceList): Loaded {
@@ -277,11 +308,17 @@ function noteCount(mangaId: string, chapters: readonly SourceChapter[], at = Dat
   const idx = load();
   const known = idx.counts[mangaId];
   if (known && known.at > at) return;
-  idx.counts[mangaId] = { p: slim(chapters), at };
+  idx.counts[mangaId] = { p: slim(chapters), at, ...paceOf(chapters) };
   touched('index');
 }
 
 hearNotes(noteListing, (mangaId, chapters) => noteCount(mangaId, chapters));
+
+/** When a copy updates, for the shelves' rules and the Library's order. */
+provideUploads((mangaId) => {
+  const c = load().counts[mangaId];
+  return c ? { newestUpload: c.p.newestUpload, gap: c.gap ?? null, days: c.days ?? [], at: c.at } : null;
+});
 
 /* ---------------------------------------------------------------- copies of a series */
 
@@ -485,6 +522,29 @@ async function seed(adapter: SuwayomiAdapter): Promise<void> {
   for (const id of toCount) noteCount(id, lists_.get(id) ?? [], at.get(id) ?? Date.now());
   idx.seededAt = Date.now();
   touched('index');
+}
+
+/**
+ * How often each series in the library updates, for counts taken before that
+ * was kept: read from the chapter lists Suwayomi already stored, no site asked.
+ * Every count since carries it, so this finds nothing to do after its first run.
+ */
+async function fillPace(adapter: SuwayomiAdapter): Promise<void> {
+  const idx = load();
+  const due = read().series.flatMap((s) => (s.source && idx.counts[s.source.mangaId] && idx.counts[s.source.mangaId]!.gap === undefined ? [s.source.mangaId] : []));
+  if (due.length === 0) return;
+  const stored = await adapter.storedChapterLists(due);
+  let filled = 0;
+  for (const id of due) {
+    const chapters = stored.get(id);
+    const count = idx.counts[id];
+    if (!chapters || !count) continue;
+    Object.assign(count, paceOf(chapters));
+    filled += 1;
+  }
+  if (filled === 0) return;
+  touched('index');
+  changes.emitChange('all');
 }
 
 /* ---------------------------------------------------------------- the library check */
@@ -934,6 +994,7 @@ export async function catalogueSweep(): Promise<void> {
   const idx = load();
   // What Suwayomi already holds, once a day: its own database, no site asked.
   await seed(adapter).catch(() => undefined);
+  await fillPace(adapter).catch(() => undefined);
   const sources = await sourcesToAsk(adapter).catch(() => []);
   if (idx.settings.background) {
     const unmapped = sources.filter((s) => !idx.sources[s.id]?.why && (!idx.sources[s.id]?.mapped || idx.sources[s.id]?.crawl)).slice(0, SWEEP_SOURCES);
@@ -950,17 +1011,19 @@ export async function catalogueSweep(): Promise<void> {
 /**
  * Every copy this server has counted, by source id and the series' name there,
  * for a linked server (`/api/peer/manga/catalogue`). Counts only: no Suwayomi id,
- * which means nothing to another install, and nothing about the library.
+ * which means nothing to another install, and nothing about the library: a
+ * series on a hidden shelf is left out (`hidden.ts`).
  */
 export function catalogueForPeer(): { sources: Array<{ id: string; name: string; lang: string }>; copies: Array<{ s: string; t: string; p: CopyProfile; at: number }> } {
   const idx = load();
   const tests = new Set(testSources().map((t) => t.id));
+  const back = keptBack();
   const copies = [];
   for (const [id, counted] of Object.entries(idx.counts)) {
     const sourceId = owner.get(id);
     if (!sourceId || tests.has(sourceId) || !/^\d{1,25}$/.test(sourceId)) continue;
     const title = lists.get(sourceId)?.data.titles[id];
-    if (!title) continue;
+    if (!title || back.copy(id, title)) continue;
     copies.push({ s: sourceId, t: title, p: counted.p, at: counted.at });
   }
   const sources = Object.entries(idx.sources)

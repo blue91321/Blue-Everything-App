@@ -26,6 +26,13 @@ nobody writes code.
 | `web/view.tsx` | The screen: the list, the bar (On, Test, Run) and the last run. |
 | `agent/index.ts` | The agent half: long-polls the server for the hotkeys to listen for and the keys to press, and puts up *Show a popup* and *Ask me* in core's popup. |
 | `agent/keys.ts`, `agent/machine.ts` | Pressing keys; opening a site, a media key, starting a game. The only files in the agent that act on the PC, and they say how carefully. |
+| `agent/pictures.ts`, `web/pictures.ts` | Pictures of windows, kept by name: taking them and drawing one on the screen, and (no imports, asserted by `blueprints-check`) what differs between two. They stay in the agent's memory. |
+| `agent/reading.ts`, `agent/read-text.ps1`, `web/letters.ts` | *Read text*: Windows' own text reader in a PowerShell child, and (no imports, asserted) finding letters that stand alone, as on tiles, and voting on what each is. |
+| `web/lists.ts` | What a list is and everything done to one: filter, sort, pick, join. No imports, asserted. |
+| `agent/word-file.ts`, `agent/word-child.mjs`, `web/word-file.ts` | *Find words*: reading a word list on the PC, in a process of its own that ends when unused, and (no imports, asserted) the words some letters make. |
+| `web/word-vectors.ts` | *Words that go together*: files of word meanings, and how near two words are. No imports, run in the same process as the word list. |
+| `web/letter-cover.ts` | *Use up the letters*: which words use every letter between them. No imports, asserted, run a slice at a time in the same process as the word file |
+| `web/letter-odds.ts` | *Best letters to keep*: dealing hands to find which letters are worth keeping when the rest can be swapped. No imports, asserted, run a slice at a time in the same process as the word list. |
 | `server/convert-voice.ts` | Voice's old commands made into blueprints, once. The mapping is in `rules.ts`. |
 | `web/Canvas.tsx` | The board: dragging boxes, pulling wires, panning and zooming, by mouse or finger. |
 

@@ -32,7 +32,7 @@
  * written. What several groups share is `routes/shared.ts`.
  */
 import type { FastifyInstance } from 'fastify';
-import { isGuest } from '@everything/server/module-api';
+import { changes, isGuest } from '@everything/server/module-api';
 import { fetchPagesThroughHost, PageFetchError } from './page-fetch.js';
 import { read, readPositions, write, writePosition } from './library.js';
 import { placeOvertaken } from './read-marks.js';
@@ -46,7 +46,7 @@ import { keptMangaIds, mendDuplicates, mendEditions, reviewKept, sweepArchive } 
 import { dropDuplicateCopies } from './page-cache.js';
 import { retitleFromSource } from './titles.js';
 import { peerMangaRoutes } from './routes/peers.js';
-import { archiveTools, autoKeep, hostFetch, useLogger, workArchive } from './routes/shared.js';
+import { archiveTools, autoKeep, hostFetch, republishRatings, useLogger, workArchive } from './routes/shared.js';
 import { libraryRoutes } from './routes/library.js';
 import { sourceRoutes } from './routes/source.js';
 import { extensionRoutes } from './routes/extensions.js';
@@ -197,7 +197,8 @@ export async function routes(app: FastifyInstance): Promise<void> {
        * archived does no work at all — `sweepArchive` returns on an empty
        * list before it asks anything.
        */
-      await sweepArchive(archiveTools());
+      // A deleted chapter its source no longer lists leaves the open screens too.
+      if ((await sweepArchive(archiveTools())).gone > 0) changes.emitChange('all');
       // A series whose every chapter is now kept is read from the Local collection first (`primary.ts`).
       promoteFullyKept();
       // Library covers kept on this PC ahead of the screen (`cover-cache.ts`); a source's only while Suwayomi is up.
@@ -215,6 +216,7 @@ export async function routes(app: FastifyInstance): Promise<void> {
       }
       // The Local collection's own rules: favourites, and what you rated highly.
       await autoKeep();
+      await republishRatings();
       workArchive();
     } catch (error) {
       // Never allowed to escape. This runs with nobody waiting on it, and an

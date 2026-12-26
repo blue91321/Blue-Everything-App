@@ -45,7 +45,9 @@ import {
   type SourceMatch,
   type SearchOutcome,
   distinctChapters,
+  inLanguages,
   rankMatches,
+  readLanguagesNow,
   sourcesToSearch,
 } from './sources.js';
 import { fromSuwayomiFilter, isIndexSource, type SourceFilter } from './browse.js';
@@ -342,16 +344,15 @@ export class SuwayomiAdapter implements SourceAdapter, ExtensionCatalogue {
     const ids = mangaIds.map((n) => Number.parseInt(n, 10)).filter((n) => Number.isSafeInteger(n));
     const numbers = new Map<string, number[]>();
     for (let i = 0; i < ids.length; i += 50) {
-      const data = await this.gql<{ chapters: { nodes: Array<{ mangaId: number; chapterNumber: number }> } }>(
-        `query Counts($ids: [Int!]!) { chapters(filter: { mangaId: { in: $ids } }) { nodes { mangaId chapterNumber } } }`,
+      const data = await this.gql<{ chapters: { nodes: Array<{ mangaId: number; chapterNumber: number; scanlator?: string | null }> } }>(
+        `query Counts($ids: [Int!]!) { chapters(filter: { mangaId: { in: $ids } }) { nodes { mangaId chapterNumber scanlator } } }`,
         { ids: ids.slice(i, i + 50) }
       );
-      for (const node of data.chapters?.nodes ?? []) {
-        const key = String(node.mangaId);
-        const list = numbers.get(key) ?? [];
-        list.push(node.chapterNumber);
-        numbers.set(key, list);
-      }
+      const nodes = data.chapters?.nodes ?? [];
+      // Fetched with none in your languages is 0, not "not asked yet".
+      for (const node of nodes) if (!numbers.has(String(node.mangaId))) numbers.set(String(node.mangaId), []);
+      // Only the chapters in your languages count: see `inLanguages`.
+      for (const node of inLanguages(nodes, readLanguagesNow())) numbers.get(String(node.mangaId))?.push(node.chapterNumber);
     }
     const counts = new Map([...numbers].map(([id, list]) => [id, distinctChapters(list)]));
     for (const id of mangaIds) if (testByManga(id)) counts.set(id, TEST_CHAPTERS);
@@ -640,7 +641,8 @@ export class SuwayomiAdapter implements SourceAdapter, ExtensionCatalogue {
        * copy falls through to asking the site, once, which also stores it.
        */
       if (nodes.length > 0) {
-        return nodes.map((c) => ({
+        // Only the chapters in your languages, from a source serving every language (`inLanguages`).
+        return inLanguages(nodes, readLanguagesNow()).map((c) => ({
           id: String(c.id),
           number: c.chapterNumber,
           name: c.name,
@@ -677,7 +679,7 @@ export class SuwayomiAdapter implements SourceAdapter, ExtensionCatalogue {
       { id }
     );
 
-    const fresh = (data.fetchMangaAndChapters?.chapters ?? []).map((c) => ({
+    const fresh = inLanguages(data.fetchMangaAndChapters?.chapters ?? [], readLanguagesNow()).map((c) => ({
       id: String(c.id),
       number: c.chapterNumber,
       name: c.name,
@@ -732,7 +734,7 @@ export class SuwayomiAdapter implements SourceAdapter, ExtensionCatalogue {
         `query Lists($ids: [Int!]!) { chapters(filter: { mangaId: { in: $ids } }) { nodes { id mangaId name chapterNumber uploadDate scanlator } } }`,
         { ids: ids.slice(i, i + 200) }
       );
-      for (const c of data.chapters?.nodes ?? []) {
+      for (const c of inLanguages(data.chapters?.nodes ?? [], readLanguagesNow())) {
         const key = String(c.mangaId);
         const list = out.get(key) ?? [];
         list.push({ id: String(c.id), number: c.chapterNumber, name: c.name, uploadedAt: uploadedAtMs(c.uploadDate), scanlator: c.scanlator ?? null });

@@ -190,6 +190,13 @@ function Invoke-Npm {
   & npm @npmArgs 2>&1 | ForEach-Object { "$_" }
 }
 
+# Is there a whole build to fall back on: its page, and the script that page names?
+function Test-LastBuild([string]$index) {
+  if (-not (Test-Path -LiteralPath $index)) { return $false }
+  $main = [regex]::Match([System.IO.File]::ReadAllText($index), 'src="/(assets/index-[^"]+\.js)"').Groups[1].Value
+  [bool]($main -and (Test-Path -LiteralPath (Join-Path (Split-Path $index) $main)))
+}
+
 # First run — this takes a couple of minutes, then never happens again.
 if (-not (Test-Path (Join-Path $root 'node_modules'))) {
   Write-Host 'First run: installing dependencies (a few minutes)...' -ForegroundColor Cyan
@@ -258,11 +265,17 @@ if ($needsBuild) {
       Start-Sleep -Seconds 5
       Invoke-Npm run build -w @everything/web
     }
-    if ($LASTEXITCODE -ne 0) { throw 'building the web app failed' }
+    $built = $LASTEXITCODE -eq 0
   } finally { Pop-Location }
   # Written after the build, not before: a failed build must not record a state
   # it never reached, or the next start would skip the rebuild it still needs.
-  Set-Content -Path $stamp -Value "$moduleCount" -Encoding utf8
+  if ($built) {
+    Set-Content -Path $stamp -Value "$moduleCount" -Encoding utf8
+  } elseif (Test-LastBuild $builtIndex) {
+    # The app has been stopped by now, perhaps from a phone nowhere near this PC:
+    # last time's screens are better than no app. The next start builds again.
+    Write-Host 'Building failed. Starting with the screens from the last build.' -ForegroundColor Yellow
+  } else { throw 'building the web app failed' }
 }
 
 # Absolute entry paths, even though -WorkingDirectory is also set. The working

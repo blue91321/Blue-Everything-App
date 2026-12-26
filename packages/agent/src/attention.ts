@@ -1,6 +1,7 @@
 /**
- * The attention model: turn raw Win32 signals into "can I interrupt you
- * right now, and if not, was that just a moment where I could have?"
+ * The attention model: turn raw signals from the machine (Win32 on Windows,
+ * `/proc` and D-Bus on Linux; see `sense.ts`) into "can I interrupt you right
+ * now, and if not, was that just a moment where I could have?"
  *
  * Nothing here sends a notification. It only classifies the current moment and
  * announces transitions; the server decides what to do with them.
@@ -20,21 +21,11 @@
  *   - Tick rate follows the state: fast while gaming, slow at an empty desk.
  */
 import { EventEmitter } from 'node:events';
-import {
-  getForegroundWindow,
-  getIdleMs,
-  getNotificationState,
-  listProcesses,
-  processIsAlive,
-  NotificationState,
-  notificationStateName,
-  type ForegroundWindowInfo,
-  exePathForPid,
-} from './win32.js';
-import { audioRecentlyPlaying } from './audio.js';
+import { sense, type ForegroundWindowInfo } from './sense.js';
+import { NotificationState, notificationStateName } from './notification-state.js';
 import { steamUrlFor } from './steam.js';
 import { looksLikeSystemApp } from '@everything/shared/games';
-import { isGame, isLauncher } from './games.js';
+import { isGame, isLauncher, mayCountAsGame } from './games.js';
 
 export type AttentionState =
   /** Desktop use, nothing covering the screen. Interrupt freely. */
@@ -53,6 +44,11 @@ export interface AttentionSnapshot {
   reason: string;
   foreground: ForegroundWindowInfo | null;
   idleMs: number;
+  /**
+   * Whether `idleMs` was measured. False on most Linux desktops (`sense-linux.ts`),
+   * where it reads 0 and the server must not take that for somebody typing.
+   */
+  idleKnown: boolean;
   notificationState: number;
   /**
    * Windows' own Do Not Disturb is on.
@@ -251,11 +247,15 @@ export class AttentionMonitor extends EventEmitter<AttentionMonitorEvents> {
     if (!trackedDied && !foregroundChanged && !stale) return;
 
     const started = process.hrtime.bigint();
-    const processes = listProcesses();
+    const processes = sense.listProcesses();
     this.stats.snapshots++;
     this.stats.snapshotMsTotal += Number(process.hrtime.bigint() - started) / 1e6;
 
     this.trackedGames = new Map([...processes].filter(([name]) => isGame(name)));
+    // Where there is no window to find a game by (Linux), where it is installed finds it.
+    for (const [name, pid] of sense.libraryGames?.() ?? []) {
+      if (!this.trackedGames.has(name) && mayCountAsGame(name)) this.trackedGames.set(name, pid);
+    }
     this.launcherRunning = [...processes.keys()].some(isLauncher);
     this.lastSnapshotAt = now;
     this.lastForegroundExe = foregroundExe;
@@ -265,14 +265,15 @@ export class AttentionMonitor extends EventEmitter<AttentionMonitorEvents> {
     const at = new Date();
     const now = at.getTime();
 
-    const foreground = this.watching ? getForegroundWindow() : null;
-    const idleMs = getIdleMs();
-    const notificationState = getNotificationState();
+    const foreground = this.watching ? sense.getForegroundWindow() : null;
+    const idleMs = sense.getIdleMs();
+    const idleKnown = sense.idleKnown();
+    const notificationState = sense.getNotificationState();
 
     // Watch known games by PID first — two syscalls each, versus a full rescan.
     let trackedDied = false;
     for (const [exe, pid] of this.trackedGames) {
-      if (!processIsAlive(pid)) {
+      if (!sense.processIsAlive(pid)) {
         this.trackedGames.delete(exe);
         trackedDied = true;
       }
@@ -284,7 +285,7 @@ export class AttentionMonitor extends EventEmitter<AttentionMonitorEvents> {
     const windowsDnd =
       notificationState === NotificationState.QUIET_TIME ||
       notificationState === NotificationState.PRESENTATION_MODE;
-    const audioPlaying = audioRecentlyPlaying(now).playing;
+    const audioPlaying = sense.audioRecentlyPlaying(now).playing;
     /*
      * A candidate for the games list.
      *
@@ -323,7 +324,7 @@ export class AttentionMonitor extends EventEmitter<AttentionMonitorEvents> {
     const gamePaths: Record<string, string> = {};
     const gameUrls: Record<string, string> = {};
     for (const [exe, pid] of this.trackedGames) {
-      const path = exePathForPid(pid);
+      const path = sense.exePathForPid(pid);
       if (path) {
         gamePaths[exe] = path;
         const url = steamUrlFor(path);
@@ -331,7 +332,7 @@ export class AttentionMonitor extends EventEmitter<AttentionMonitorEvents> {
       }
     }
     if (fullscreenApp && foreground?.pid) {
-      const path = exePathForPid(foreground.pid);
+      const path = sense.exePathForPid(foreground.pid);
       if (path) {
         gamePaths[fullscreenApp] = path;
         const url = steamUrlFor(path);
@@ -343,6 +344,7 @@ export class AttentionMonitor extends EventEmitter<AttentionMonitorEvents> {
       at,
       foreground,
       idleMs,
+      idleKnown,
       notificationState,
       windowsDnd,
       audioPlaying,

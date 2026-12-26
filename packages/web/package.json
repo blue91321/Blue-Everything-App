@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "npm run icons && vite build",
+    "build": "npm run icons && vite build && node scripts/precompress.mjs",
     "preview": "vite preview",
     "icons": "node --import tsx scripts/make-icons.mjs"
   },

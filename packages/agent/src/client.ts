@@ -6,7 +6,18 @@
  * to another machine later.
  */
 import type { AttentionReport, DeliverableNudge, VoiceAgentReport, VoiceHeard } from '@everything/shared';
+import { readFileSync } from 'node:fs';
 import { agentConfig } from './config.js';
+
+/**
+ * Sent on every request as `x-everything-agent: <version>; <platform>`, so
+ * the server knows which machine already runs which version, and the app
+ * offers the desktop download only to a machine that lacks it or has an older
+ * one (server: `agent-versions.ts`). Read from the package, as `version.ts` is.
+ */
+const AGENT_HEADER = `${(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version}; ${
+  process.platform === 'win32' ? 'windows' : process.platform
+}`;
 /**
  * The shape of `/api/voice/config`.
  *
@@ -167,10 +178,15 @@ export interface VoiceOutcome {
 export class ServerUnreachable extends Error {}
 
 export class ServerClient {
-  constructor(
-    private readonly baseUrl = agentConfig.serverUrl,
-    private readonly token = agentConfig.token
-  ) {}
+  // Plain fields, not constructor parameter properties: plain Node strips
+  // types but cannot rewrite those, and the Linux app runs on plain Node.
+  private readonly baseUrl: string;
+  private readonly token: string;
+
+  constructor(baseUrl = agentConfig.serverUrl, token = agentConfig.token) {
+    this.baseUrl = baseUrl;
+    this.token = token;
+  }
 
   private async request<T>(path: string, init: RequestInit = {}, timeoutMs = 5000): Promise<T> {
     const method = init.method ?? 'GET';
@@ -189,6 +205,7 @@ export class ServerClient {
           // Omitted entirely when empty: a local server trusts loopback, and an
           // empty `Bearer ` would be treated as a bad token rather than none.
           ...(this.token ? { authorization: `Bearer ${this.token}` } : {}),
+          'x-everything-agent': AGENT_HEADER,
           ...init.headers,
         },
         // The PC sleeps and the server restarts; a hung socket must not wedge

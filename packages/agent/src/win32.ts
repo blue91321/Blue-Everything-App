@@ -6,6 +6,7 @@
  * Windows itself think this is a bad moment to pop a toast.
  */
 import koffi from 'koffi';
+import { NotificationState } from './notification-state.js';
 
 const user32 = koffi.load('user32.dll');
 const kernel32 = koffi.load('kernel32.dll');
@@ -45,19 +46,8 @@ const SHQueryUserNotificationState = shell32.func('int SHQueryUserNotificationSt
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 const MONITOR_DEFAULTTONEAREST = 0x2;
 
-/** Values of QUERY_USER_NOTIFICATION_STATE. */
-export const NotificationState = {
-  NOT_PRESENT: 1,
-  BUSY: 2,
-  RUNNING_D3D_FULL_SCREEN: 3,
-  PRESENTATION_MODE: 4,
-  ACCEPTS_NOTIFICATIONS: 5,
-  QUIET_TIME: 6,
-  APP_FULL_SCREEN: 7,
-} as const;
-
-export const notificationStateName = (v: number): string =>
-  Object.entries(NotificationState).find(([, n]) => n === v)?.[0] ?? `UNKNOWN(${v})`;
+// The values live in a file with no Windows in it, so Linux can answer in them too.
+export { NotificationState, notificationStateName } from './notification-state.js';
 
 function decodeWide(buf: Uint16Array, len: number): string {
   let out = '';

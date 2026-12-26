@@ -38,7 +38,7 @@ Windows agent (Node)  ────┐
                                  · nudge queue
 ```
 
-- `packages/agent` — headless Node service. Owns all Win32 introspection, the tray and the popup.
+- `packages/agent` — headless Node service, on Windows and (since 2026-11-29) Linux. Owns all introspection of the machine (Win32, or `/proc` and D-Bus), the tray and the popup.
 - `packages/server` — Fastify + SQLite (Drizzle). The only writer of the database.
 - `packages/web` — React PWA. Served by the server on the same origin; also the Windows UI in a browser.
 - `packages/shared` — types and Zod schemas shared by all three.
@@ -99,7 +99,7 @@ is read, so it arrives with the work it is about.
 | [packages/web/CLAUDE.md](packages/web/CLAUDE.md) | Screens, Home, the menu and its folders, the Dashboard and its columns, edit mode, habits on screen, feedback, navigation, theme, the mark and icons, offline, stale builds, the clock |
 | [packages/web/src/notes/CLAUDE.md](packages/web/src/notes/CLAUDE.md) | Notes: links, the editor, the graph, attachments, import and export, its layout |
 | [packages/server/CLAUDE.md](packages/server/CLAUDE.md) | The server, live updates, the security audits, auth, the nudge engine, push, quiet hours, habits and gauges, packages and how they install and load, Tailscale HTTPS, guest copies, linked servers |
-| [packages/agent/CLAUDE.md](packages/agent/CLAUDE.md) | The popup and sounds, the tray icon, closing the window, the games list |
+| [packages/agent/CLAUDE.md](packages/agent/CLAUDE.md) | The popup and sounds, the tray icon, closing the window, the games list, running on Linux |
 | [scripts/CLAUDE.md](scripts/CLAUDE.md) | The app window and process names, the bundled Node, the desktop client, releases and updating |
 | [packages/modules/manga/CLAUDE.md](packages/modules/manga/CLAUDE.md) | Manga: library, reader, sources, Local collection, catalogue, Suwayomi setup |
 | [packages/modules/voice/CLAUDE.md](packages/modules/voice/CLAUDE.md) | Voice: sherpa-onnx, the listener, hotkeys, matching, chains |
@@ -131,9 +131,12 @@ architecture.** A container is Linux (on Windows and macOS, inside a Linux VM),
 and it is cut off from the machine it runs on: it cannot ask which window is in
 front or whether a game fills the screen, read how long since the keyboard was
 touched, open the microphone, or put an icon in the tray. (None of that is
-recording: the agent never captures the screen, and audio never leaves it as
-anything but text. It asks the operating system a handful of questions about
-windows and processes.) So everything that senses or acts on the machine stays native, in an
+recording: the agent asks the operating system a handful of questions about
+windows and processes, and audio never leaves it as anything but text. One
+exception, 2026-12-16: a blueprint's *Take a picture* takes one of a single
+window, kept in the agent's memory and never saved or sent, and its *Read
+text* sends the server the words in one, kept in memory only; blueprints:
+Pictures of windows, Reading text.) So everything that senses or acts on the machine stays native, in an
 agent per platform: the attention sensor, the tray icon, the popup over games,
 hotkeys, sounds and voice capture. The server is the part that moves. The two
 already speak only HTTP ("the agent is an HTTP client like any other"), which
@@ -164,6 +167,13 @@ found by searching for shell-outs, and what each would become:
 | `modules.ts` | opens the packages folder in Explorer | the agent, or a download in the browser |
 | `routes/connect.ts` | reads `tailscale.exe status` | per-platform lookup, or a Tailscale sidecar in Docker |
 | `modules/manga/server/process.ts`, `setup.ts` | downloads a Windows Java, runs `java.exe`, opens logs in Notepad | in Docker, Suwayomi as its own container beside the server |
+
+**The agent runs on Linux too (2026-11-29)**, for a Steam Frame: `sense.ts`
+picks Win32 or `/proc` and D-Bus, popups are desktop notifications, and the
+download is `BlueEverything-Linux-<version>.tar.gz`, one archive for x64 and
+arm64 because it runs on plain Node with nothing compiled in it. Voice, the
+tray and blueprints' key presses are still Windows-only and say so (agent:
+Linux; scripts: Blue Everything for Linux).
 
 **The Dockerfile is stale and would not work as it is.** It copies
 `packages/shared` and `packages/server` only, so a container built from it has
@@ -495,9 +505,13 @@ that is invisible until it isn't, and the server had no net under it.
   **Taken 2026-11-28**: fastify 5.12.8 (a medium advisory,
   GHSA-3qgw-9275-xf8w, a crash through `handlerTimeout` on a streaming reply,
   which this app never sets) and vite 6.4.6, by `npm update` within their
-  ranges, so the overrides above stayed as they were. **Due, not yet taken**:
-  sharp 0.35.6, released 2026-11-28, so not before 2026-12-12 under the
-  two-week rule. `npm audit` reports none.
+  ranges, so the overrides above stayed as they were. **Taken
+  2026-12-22**: the overrides are now glob 14.0.6, minimatch 11.0.10 (11.0.5
+  and 11.0.6 to 11.0.9 each have an advisory of their own) and
+  nonrecursive-glob-match 1.1.0, with ws 8.23.0 and semver 6.3.2 and 7.8.6
+  spliced into the lock the same way. sharp 0.35.6 is old enough now and was
+  left: it fixes no advisory, and the running app holds its DLL. `npm audit`
+  reports none.
 - **Never run `drizzle-kit generate`.** Snapshots stop at `0007`; every later
   migration was written by hand, so it compares against a months-old schema and
   writes a migration re-creating tables that exist. Migrations are written by
@@ -599,6 +613,14 @@ the story is in the file named.
   package registers each kind it raises with `provideNudgeKind`, handing over
   its own switch if it has one, so Settings → Notifications can count it and
   switch it off (server: Every kind of notification).
+- **More than one agent may report.** What you are doing is the combination
+  of every fresh device's report (`attention-devices.ts`), never one report
+  alone: a game on any of them holds nudges, and a device that cannot show a
+  popup is handed none (server: More than one agent).
+- **The agent's code must run on plain Node** (the Linux app has no tsx): no
+  constructor parameter properties, and a type imported with `type`. The
+  agent's tsconfig refuses both, and `linux-check` imports the Linux path with
+  `koffi` refused (agent: Linux).
 - **A route an agent calls on a timer passes `config: { announce: false }`**
   and announces its own scope, or every open screen refetches on that timer
   (server: Live updates).
@@ -621,6 +643,18 @@ the story is in the file named.
   spread (Typechecking, below).
 - **An undefined CSS custom property makes the whole declaration invalid**, so
   a missing `--x` is no background at all; `make-icons.mjs` refuses one.
+- **A field in a `.row` is as wide as the row unless told otherwise**: every
+  `input`, `select` and `textarea` gets `width: 100%`, which squeezes the text
+  beside it to a letter a line (a checkbox did it, then a trip's place
+  dropdown on an iPhone). Core now gives `.row > select` its own width and
+  `.row > .grow` a six-character floor; a text input in a row still needs
+  `grow` or a width. After changing a row, run the squeeze sweep at 375px
+  (web: A row never squeezes its words).
+- **A `.btn` never wraps its words, so a `.row` of buttons that cannot wrap
+  makes the page wider than a phone**, and the page can then be pushed
+  sideways. Give such a row somewhere to go (`flex-wrap`, or a group that
+  stacks), and check `document.documentElement.scrollWidth` at 375 after
+  adding a button to one (manga: the skip at the end of a chapter).
 - **WebKit gives a `<button>` `align-items: flex-start`**; a button used as a
   flex container states `align-items: stretch` (manga: the library tiles).
 - **A container query styles descendants, never the container itself**, and a
@@ -649,6 +683,9 @@ the story is in the file named.
   `detached: true` stops PowerShell running at all, and a plain spawn dies with
   the parent. Log with PowerShell's own `*>>`, never `>>` on the cmd line
   (agent: the tray icon).
+- **`*>>` onto a log another PowerShell has open runs nothing at all**, and cmd
+  still says 0. Launch scripts through `shared/src/launch.ts`, which picks a log
+  that is free (agent: the tray icon).
 - **Match a process to this checkout by `<folder>\`, with the separator**, or a
   folder whose name extends this one's is taken for it (scripts: Its own
   window).
@@ -686,6 +723,7 @@ npm run dev -w @everything/web         # PWA with hot reload, proxying /api to :
 npm run doctor -w @everything/agent    # verify the Win32 layer is healthy
 npm run bench -w @everything/agent     # what one poll costs
 npm run tray-try -w @everything/agent  # show the tray icon, without running the agent
+npm run tray-check -w @everything/agent  # a script runs whatever has its log, and the icon returns if a restart fails
 npm run overlay-try -w @everything/agent   # show the popup — core, so it survives deleting voice
 npm run sound-try -w @everything/agent     # hear the generated notification tones
 npm run popup-check -w @everything/agent   # prove the popup stays up and goes when it should
@@ -702,6 +740,7 @@ npm run wake-falsing -w @everything/agent  # how often ordinary conversation wak
 npm run pair -w @everything/server -- "Device name" phone   # mint a bearer token, shown once
 
 npm run notes-check -w @everything/server  # the Markdown parser, wiki-links, tags, folders
+npm run archive-check -w @everything/server  # deleting a chapter from the Local collection, and what brings it back
 npm run integrations-check -w @everything/server  # the categoriser, the Takeout reader, the coursework rules
 
 npm run features         # what is switched on, and what is actually on disk
