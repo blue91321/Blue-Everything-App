@@ -2,7 +2,7 @@
   "id": "blueprints",
   "label": "Blueprints",
   "blurb": "Boxes and wires that make the app do things: when a match ends and water is due, remind me.",
-  "version": "0.6.5",
+  "version": "0.6.6",
   "author": "blue91321",
   "server": "server/index.ts",
   "notes": "A blueprint can add tasks, tick habits, write notes, raise nudges and press keys, the same as you can, and take pictures of a window to compare or show (they stay in the PC's memory) or read the text in (kept in memory only), and look words up in a word list on the PC. Nudges still wait for a good moment. Hotkeys and key presses need the agent on the PC."

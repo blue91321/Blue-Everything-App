@@ -5,7 +5,9 @@ workspaces, the browser extension, and the six shipped packages. They are one
 app released as one thing. See **Versions** in `CLAUDE.md` for why, and for the
 files `npm version` does not touch.
 
-## Unreleased
+## 0.6.6
+
+**A manga library you can arrange, trips that plan the journey, and blueprints that can read the screen.** Manga gets a Home of stacked shelves, a filter, shelves that fill themselves and display cases, and a chapter menu for marking one unread or deleting a wrong copy. Trips plan how to get there by car, on foot, by public transport or by air. Blueprints can take pictures of a window, read what it says and work with the words. The app no longer freezes for a few seconds every half hour, opens much faster on a phone after an update, and can be restarted from Settings. Also new: a guide for linking with a friend's server, hidden shelves kept out of what you share, and an experimental download for Linux.
 
 - **Manga: a linked server no longer sees series on your hidden shelves**, in your Local collection or your chapter catalogue. **Series on hidden shelves**, under *My Local collection* on More → Sharing, puts them back.
 - **Manga: ratings you share leave out hidden shelves**, with friends on this PC and linked servers alike. They used to be included. **Ratings from hidden shelves** puts them back: it appears under *My ratings* on More → Sharing, and on Downloads → Local collection and ratings, once you share your ratings with somebody.
